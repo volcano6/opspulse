@@ -241,6 +241,14 @@ if [ "$1" = snapshots ]; then
     echo "/mnt/repo" >&2
     exit 10
   fi
+  if [ "$RESTIC_STUB_MODE" = matching_text_exit1 ]; then
+    echo "Fatal: unable to open config file: dial tcp 1.2.3.4:443: i/o timeout" >&2
+    exit 1
+  fi
+  if [ "$RESTIC_STUB_MODE" = exit10_mismatched_output ]; then
+    echo "Fatal: unexpected condition with exit 10" >&2
+    exit 10
+  fi
   echo "Fatal: unable to create lock in backend: context deadline exceeded" >&2
   exit 1
 fi
@@ -265,6 +273,20 @@ exit 0
 			wantInit:    false,
 			wantFailure: true,
 			wantText:    "unable to create lock in backend",
+		},
+		{
+			name:        "network failure with config text but exit 1 must not initialize",
+			mode:        "matching_text_exit1",
+			wantInit:    false,
+			wantFailure: true,
+			wantText:    "failed for a reason other than a missing repository (exit 1)",
+		},
+		{
+			name:        "exit 10 with mismatched output must not initialize",
+			mode:        "exit10_mismatched_output",
+			wantInit:    false,
+			wantFailure: true,
+			wantText:    "output did not match expected repository missing signatures",
 		},
 	}
 

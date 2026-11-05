@@ -77,15 +77,16 @@ fi
 
 	// 3. Initialize the repository only when restic says it is genuinely absent
 	sb.WriteString(`# Initialize the repository only when restic reports it is missing.
-# Any other failure (unreachable backend, lock timeout, bad credentials) is
-# fatal: initializing there would silently create a fresh, empty repository and
+# restic returns exit code 10 specifically when the repository does not exist (>= 0.17.0).
+# Any other failure (unreachable backend, lock timeout, bad credentials, non-10 exit code)
+# is fatal: initializing there would silently create a fresh, empty repository and
 # every later backup would "succeed" against the wrong history.
 set +e
 SNAP_OUT=$(restic snapshots $RETRY_LOCK_1M 2>&1)
 SNAP_RC=$?
 set -e
 
-if [ "$SNAP_RC" -ne 0 ]; then
+if [ "$SNAP_RC" -eq 10 ]; then
   case "$SNAP_OUT" in
     *"repository does not exist"*|*"unable to open config file"*|*"Is there a repository at"*)
       echo "Repository does not exist. Running restic init..."
@@ -93,10 +94,14 @@ if [ "$SNAP_RC" -ne 0 ]; then
       ;;
     *)
       echo "$SNAP_OUT" >&2
-      echo "Error: refusing to initialize the repository: 'restic snapshots' failed for a reason other than a missing repository (exit $SNAP_RC)." >&2
-      exit "$SNAP_RC"
+      echo "Error: restic returned exit code 10 but output did not match expected repository missing signatures." >&2
+      exit 10
       ;;
   esac
+elif [ "$SNAP_RC" -ne 0 ]; then
+  echo "$SNAP_OUT" >&2
+  echo "Error: refusing to initialize the repository: 'restic snapshots' failed for a reason other than a missing repository (exit $SNAP_RC)." >&2
+  exit "$SNAP_RC"
 fi
 ` + "\n")
 
