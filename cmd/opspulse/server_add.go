@@ -219,6 +219,30 @@ func promptUnknownHostKey(in io.Reader, out io.Writer) executor.UnknownHostKeyHa
 	}
 }
 
+// singleServerInteractiveTerminal reports whether in and out are both interactive terminals.
+// Declared as a package-level variable to allow unit tests to simulate interactive terminals.
+var singleServerInteractiveTerminal = func(in io.Reader, out io.Writer) bool {
+	return readerIsInteractive(in) && writerIsTerminal(out)
+}
+
+// newSingleServerSSHExecutor creates an SSH executor for single-server operations.
+// When both in and out are interactive terminals, an UnknownHostKeyHandler is injected
+// to allow safe interactive confirmation of unknown host keys.
+// In non-interactive environments (CI, scripts, redirection), the handler remains nil (fail-closed).
+func newSingleServerSSHExecutor(store *server.Store, in io.Reader, out io.Writer) *executor.SSHExecutor {
+	if in == nil {
+		in = os.Stdin
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
+	if singleServerInteractiveTerminal(in, out) {
+		exec = exec.WithUnknownHostKeyHandler(promptUnknownHostKey(in, out))
+	}
+	return exec
+}
+
 func handlePublicKeyInjection(in io.Reader, out io.Writer, srv *server.Server, password string) {
 	pubPath, privPath, exists := findDefaultPublicKey()
 	var targetPubPath, targetPrivPath string
@@ -496,10 +520,7 @@ func runServerAdd(cmd *cobra.Command, args []string) error {
 		} else {
 			_, _ = fmt.Fprintf(os.Stdout, "--> Verifying SSH connection to %s (%s)...\n", srv.Name, srv.Address())
 		}
-		exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
-		if stdinIsInteractive() {
-			exec = exec.WithUnknownHostKeyHandler(promptUnknownHostKey(os.Stdin, os.Stdout))
-		}
+		exec := newSingleServerSSHExecutor(store, os.Stdin, os.Stdout)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 

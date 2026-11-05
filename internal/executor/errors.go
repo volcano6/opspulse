@@ -4,6 +4,7 @@ package executor
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ErrBashUnavailable indicates that an execution target has no bash binary.
@@ -63,3 +64,45 @@ type ExecutionError struct {
 func (e *ExecutionError) Error() string {
 	return fmt.Sprintf("execution failed on %s (exit code %d): %s", e.Server, e.ExitCode, e.Message)
 }
+
+// ErrUnknownHostKey indicates that an SSH host key is not recorded in known_hosts.
+var ErrUnknownHostKey = errors.New("SSH host key is not recorded")
+
+// UnknownHostKeyError describes a host key that is not recorded in known_hosts.
+type UnknownHostKeyError struct {
+	Address        string
+	Host           string
+	Port           string
+	KeyType        string
+	Fingerprint    string
+	KnownHostsPath string
+}
+
+func (e *UnknownHostKeyError) Error() string {
+	return fmt.Sprintf("verify SSH host key for %s: host key not recorded in %s (key type: %s, fingerprint: %s). Connect once with 'ssh %s' to accept the key or set OPSPULSE_TRUST_NEW_HOST_KEY=1 to trust new hosts on first use",
+		e.Address, e.KnownHostsPath, e.KeyType, e.Fingerprint, sshHostHint(e.Host, e.Port))
+}
+
+func (e *UnknownHostKeyError) Unwrap() error {
+	return ErrUnknownHostKey
+}
+
+// ErrHostKeyMismatch indicates that an SSH host key differs from the one recorded in known_hosts.
+var ErrHostKeyMismatch = errors.New("SSH host key mismatch")
+
+// HostKeyMismatchError describes a host key that conflicts with an existing entry in known_hosts.
+type HostKeyMismatchError struct {
+	Hostname  string
+	HostOnly  string
+	Locations []string
+}
+
+func (e *HostKeyMismatchError) Error() string {
+	return fmt.Sprintf("verify SSH host key for %s: knownhosts key mismatch (existing key recorded at %s). Run 'ssh-keygen -R %s' or remove the old key line to accept the new key",
+		e.Hostname, strings.Join(e.Locations, ", "), e.HostOnly)
+}
+
+func (e *HostKeyMismatchError) Unwrap() error {
+	return ErrHostKeyMismatch
+}
+

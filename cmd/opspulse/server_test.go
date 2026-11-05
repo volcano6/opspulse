@@ -2,15 +2,20 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/volcano6/opspulse/internal/asset"
 	"github.com/volcano6/opspulse/internal/backup"
 	"github.com/volcano6/opspulse/internal/server"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestFormatKeyDisplay(t *testing.T) {
@@ -491,5 +496,185 @@ func TestServerRenameRollsBackInventoryWhenBackupUpdateFails(t *testing.T) {
 	}
 	if web.JumpHost != "amd2" {
 		t.Fatalf("jump host reference was not rolled back: %q", web.JumpHost)
+	}
+}
+
+func startMockSSHServer(t *testing.T, name string) (net.Listener, server.Server) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serverConfig := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, _ []byte) (*ssh.Permissions, error) {
+			return nil, nil
+		},
+	}
+	serverConfig.AddHostKey(signer)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host, portStr, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	srv := server.Server{
+		Name:     name,
+		Host:     host,
+		Port:     port,
+		User:     "root",
+		Password: "testpassword",
+	}
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				sshConn, chans, reqs, err := ssh.NewServerConn(c, serverConfig)
+				if err != nil {
+					_ = c.Close()
+					return
+				}
+				defer func() { _ = sshConn.Close() }()
+				go ssh.DiscardRequests(reqs)
+				for newChannel := range chans {
+					if newChannel.ChannelType() != "session" {
+						_ = newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+						continue
+					}
+					channel, requests, err := newChannel.Accept()
+					if err != nil {
+						continue
+					}
+					go func(in <-chan *ssh.Request, ch ssh.Channel) {
+						defer func() { _ = ch.Close() }()
+						for req := range in {
+							switch req.Type {
+							case "exec":
+								_ = req.Reply(true, nil)
+								_, _ = ch.Write([]byte("Linux test 6.1.0-mock\n"))
+								_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+								return
+							default:
+								_ = req.Reply(false, nil)
+							}
+						}
+					}(requests, channel)
+				}
+			}(conn)
+		}
+	}()
+
+	return listener, srv
+}
+
+func TestServerTestCmd_Interactive_Accept(t *testing.T) {
+	tempHome := t.TempDir()
+	setTestHome(t, tempHome)
+
+	listener, srv := startMockSSHServer(t, "accept-server")
+	defer func() { _ = listener.Close() }()
+
+	store := server.NewDefaultStore()
+	if err := store.Save(srv); err != nil {
+		t.Fatal(err)
+	}
+
+	origTerminal := singleServerInteractiveTerminal
+	defer func() { singleServerInteractiveTerminal = origTerminal }()
+	singleServerInteractiveTerminal = func(io.Reader, io.Writer) bool { return true }
+
+	cmd := serverTestCmd
+	var out bytes.Buffer
+	cmd.SetIn(strings.NewReader("y\n"))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+
+	if err := cmd.RunE(cmd, []string{"accept-server"}); err != nil {
+		t.Fatalf("expected successful test connection after confirming host key: %v\nOutput: %s", err, out.String())
+	}
+
+	knownHostsPath := filepath.Join(tempHome, ".ssh", "known_hosts")
+	data, err := os.ReadFile(knownHostsPath)
+	if err != nil {
+		t.Fatalf("read known_hosts: %v", err)
+	}
+	if !strings.Contains(string(data), strconv.Itoa(srv.Port)) {
+		t.Fatalf("known_hosts does not contain port %d:\n%s", srv.Port, string(data))
+	}
+}
+
+func TestServerTestCmd_Interactive_Decline(t *testing.T) {
+	tempHome := t.TempDir()
+	setTestHome(t, tempHome)
+
+	listener, srv := startMockSSHServer(t, "decline-server")
+	defer func() { _ = listener.Close() }()
+
+	store := server.NewDefaultStore()
+	if err := store.Save(srv); err != nil {
+		t.Fatal(err)
+	}
+
+	origTerminal := singleServerInteractiveTerminal
+	defer func() { singleServerInteractiveTerminal = origTerminal }()
+	singleServerInteractiveTerminal = func(io.Reader, io.Writer) bool { return true }
+
+	cmd := serverTestCmd
+	var out bytes.Buffer
+	cmd.SetIn(strings.NewReader("n\n"))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+
+	err := cmd.RunE(cmd, []string{"decline-server"})
+	if err == nil {
+		t.Fatal("expected connection test to fail after declining host key")
+	}
+
+	knownHostsPath := filepath.Join(tempHome, ".ssh", "known_hosts")
+	data, err := os.ReadFile(knownHostsPath)
+	if err == nil && strings.TrimSpace(string(data)) != "" {
+		t.Fatalf("declined key must not be written to known_hosts:\n%s", string(data))
+	}
+}
+
+func TestServerTestCmd_NonInteractive_FailClosed(t *testing.T) {
+	tempHome := t.TempDir()
+	setTestHome(t, tempHome)
+
+	listener, srv := startMockSSHServer(t, "non-tty-server")
+	defer func() { _ = listener.Close() }()
+
+	store := server.NewDefaultStore()
+	if err := store.Save(srv); err != nil {
+		t.Fatal(err)
+	}
+
+	origTerminal := singleServerInteractiveTerminal
+	defer func() { singleServerInteractiveTerminal = origTerminal }()
+	singleServerInteractiveTerminal = func(io.Reader, io.Writer) bool { return false }
+
+	cmd := serverTestCmd
+	var out bytes.Buffer
+	cmd.SetIn(strings.NewReader("y\n"))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+
+	err := cmd.RunE(cmd, []string{"non-tty-server"})
+	if err == nil {
+		t.Fatal("expected connection test to fail closed in non-interactive environment")
+	}
+	if !strings.Contains(err.Error(), "host key not recorded") {
+		t.Errorf("expected host key not recorded error, got: %v", err)
 	}
 }

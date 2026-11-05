@@ -104,7 +104,7 @@ func TestRemovePasswordKeepsPasswordWhenKeyProbeFails(t *testing.T) {
 		t.Fatalf("seed store: %v", err)
 	}
 
-	err := removePasswordAfterKeyVerification(store, srv, "~/.ssh/opspulse_unreachable")
+	err := removePasswordAfterKeyVerification(store, srv, "~/.ssh/opspulse_unreachable", nil, nil)
 	if err == nil {
 		t.Fatal("expected the key probe to fail against an unreachable host")
 	}

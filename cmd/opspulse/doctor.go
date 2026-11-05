@@ -86,6 +86,7 @@ var doctorCmd = &cobra.Command{
 		sem := make(chan struct{}, parallel)
 		var wg sync.WaitGroup
 
+		// Batch executor must NEVER inject an UnknownHostKeyHandler to prevent concurrent stdin reads.
 		exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
 
 		for i, srv := range targets {
@@ -121,33 +122,74 @@ var doctorCmd = &cobra.Command{
 		wg.Wait()
 		elapsed := time.Since(startTime)
 
-		if err := renderDoctorTable(os.Stdout, results); err != nil {
+		if err := renderDoctorTable(cmd.OutOrStdout(), results); err != nil {
 			return err
 		}
 
-		var healthyCount, warnCount, critCount, unreachCount int
-		for _, r := range results {
-			switch r.OverallStatus {
-			case doctor.StatusHealthy:
-				healthyCount++
-			case doctor.StatusWarning:
-				warnCount++
-			case doctor.StatusCritical:
-				critCount++
-			case doctor.StatusUnreachable:
-				unreachCount++
-			}
-		}
-
-		fmt.Printf("\n--> Checked %d servers in %.2fs: %d Healthy, %d Warning, %d Critical, %d Unreachable\n",
-			len(results), elapsed.Seconds(), healthyCount, warnCount, critCount, unreachCount)
-
-		if critCount > 0 || unreachCount > 0 {
-			return fmt.Errorf("cluster health check detected %d critical / unreachable server(s)", critCount+unreachCount)
-		}
-
-		return nil
+		return printDoctorSummary(cmd.OutOrStdout(), results, elapsed)
 	},
+}
+
+func printDoctorSummary(w io.Writer, results []doctor.ServerHealth, elapsed time.Duration) error {
+	var (
+		healthyCount, warnCount, critCount, unreachCount int
+		unknownKeyCount, mismatchKeyCount                int
+		unknownKeyServers                                []string
+		mismatchKeyServers                               []string
+	)
+	for _, r := range results {
+		switch r.OverallStatus {
+		case doctor.StatusHealthy:
+			healthyCount++
+		case doctor.StatusWarning:
+			warnCount++
+		case doctor.StatusCritical:
+			critCount++
+		case doctor.StatusUnreachable:
+			unreachCount++
+		case doctor.StatusUnknownHostKey:
+			unknownKeyCount++
+			unknownKeyServers = append(unknownKeyServers, r.Name)
+		case doctor.StatusHostKeyMismatch:
+			mismatchKeyCount++
+			mismatchKeyServers = append(mismatchKeyServers, r.Name)
+		}
+	}
+
+	summary := fmt.Sprintf("\n--> Checked %d servers in %.2fs: %d Healthy, %d Warning, %d Critical, %d Unreachable",
+		len(results), elapsed.Seconds(), healthyCount, warnCount, critCount, unreachCount)
+	if unknownKeyCount > 0 {
+		summary += fmt.Sprintf(", %d Unknown Host Key", unknownKeyCount)
+	}
+	if mismatchKeyCount > 0 {
+		summary += fmt.Sprintf(", %d Host Key Mismatch", mismatchKeyCount)
+	}
+	_, _ = fmt.Fprintln(w, summary)
+
+	if len(unknownKeyServers) > 0 {
+		_, _ = fmt.Fprintf(w, "\n⚠️  Server(s) with unrecorded SSH host key (skipped in batch to prevent stdin deadlock):\n")
+		for _, name := range unknownKeyServers {
+			_, _ = fmt.Fprintf(w, "   - %s: run 'ops test %s' to inspect fingerprint and trust\n", name, name)
+		}
+		_, _ = fmt.Fprintln(w, "   Or set OPSPULSE_TRUST_NEW_HOST_KEY=1 for non-interactive auto-enrollment.")
+	}
+
+	if len(mismatchKeyServers) > 0 {
+		_, _ = fmt.Fprintf(w, "\n🚨 Server(s) with MISMATCHED SSH host key (potential MITM attack or OS reinstalled):\n")
+		for _, name := range mismatchKeyServers {
+			_, _ = fmt.Fprintf(w, "   - %s: run 'ssh-keygen -R <host>' or inspect known_hosts\n", name)
+		}
+	}
+
+	if critCount > 0 || unreachCount > 0 || unknownKeyCount > 0 || mismatchKeyCount > 0 {
+		totalProblems := critCount + unreachCount + unknownKeyCount + mismatchKeyCount
+		if unknownKeyCount == 0 && mismatchKeyCount == 0 {
+			return fmt.Errorf("cluster health check detected %d critical / unreachable server(s)", totalProblems)
+		}
+		return fmt.Errorf("cluster health check detected %d critical / unreachable / unverified server(s)", totalProblems)
+	}
+
+	return nil
 }
 
 func renderDoctorTable(w io.Writer, results []doctor.ServerHealth) error {
@@ -166,7 +208,9 @@ func renderDoctorTable(w io.Writer, results []doctor.ServerHealth) error {
 		dockerStr := r.FormatDocker()
 		status := r.FormatStatus()
 
-		if r.OverallStatus == doctor.StatusUnreachable {
+		if r.OverallStatus == doctor.StatusUnreachable ||
+			r.OverallStatus == doctor.StatusUnknownHostKey ||
+			r.OverallStatus == doctor.StatusHostKeyMismatch {
 			ping = "-"
 			disk = "-"
 			dockerStr = "-"

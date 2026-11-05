@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,6 +198,58 @@ func TestPromptUnknownHostKey(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("prompt output missing %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestPromptUnknownHostKey_DeclineAndEOF(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"explicit no", "n\n"},
+		{"empty enter", "\n"},
+		{"eof", ""},
+		{"random string", "maybe\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			handler := promptUnknownHostKey(strings.NewReader(tc.input), &out)
+			accepted, err := handler(executor.UnknownHostKey{
+				Address:        "203.0.113.10:2222",
+				KeyType:        "ssh-ed25519",
+				Fingerprint:    "SHA256:test-fingerprint",
+				KnownHostsPath: "~/.ssh/known_hosts",
+			})
+			if err != nil {
+				t.Fatalf("promptUnknownHostKey() error: %v", err)
+			}
+			if accepted {
+				t.Fatalf("expected decline for input %q", tc.input)
+			}
+		})
+	}
+}
+
+func TestNewSingleServerSSHExecutor_TerminalAndNonTerminal(t *testing.T) {
+	orig := singleServerInteractiveTerminal
+	defer func() { singleServerInteractiveTerminal = orig }()
+
+	store := server.NewStore(filepath.Join(t.TempDir(), "servers.yaml"))
+
+	// Non-terminal: handler should be nil (fail-closed)
+	singleServerInteractiveTerminal = func(io.Reader, io.Writer) bool { return false }
+	execNonTTY := newSingleServerSSHExecutor(store, nil, nil)
+	if execNonTTY.UnknownHostKeyHandler != nil {
+		t.Fatal("expected nil UnknownHostKeyHandler in non-interactive environment")
+	}
+
+	// Terminal: handler should be set
+	singleServerInteractiveTerminal = func(io.Reader, io.Writer) bool { return true }
+	execTTY := newSingleServerSSHExecutor(store, nil, nil)
+	if execTTY.UnknownHostKeyHandler == nil {
+		t.Fatal("expected non-nil UnknownHostKeyHandler in interactive terminal")
 	}
 }
 

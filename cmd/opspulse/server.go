@@ -117,7 +117,7 @@ var serverInfoCmd = &cobra.Command{
 	Use:   "info <name>",
 	Short: "采集服务器的系统、硬件与 Docker 状态",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(_ *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		store := server.NewDefaultStore()
 		srv, err := store.Get(name)
@@ -130,7 +130,7 @@ var serverInfoCmd = &cobra.Command{
 		} else {
 			fmt.Printf("🔍 Probing system information for %s (%s)...\n", srv.Name, srv.Address())
 		}
-		exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
+		exec := newSingleServerSSHExecutor(store, cmd.InOrStdin(), cmd.OutOrStdout())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -164,7 +164,7 @@ var serverTestCmd = &cobra.Command{
 	Use:   "test <name>",
 	Short: "测试服务器的 SSH 连通性",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(_ *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		store := server.NewDefaultStore()
 		srv, err := store.Get(name)
@@ -177,7 +177,7 @@ var serverTestCmd = &cobra.Command{
 		} else {
 			fmt.Printf("Connecting to %s (%s)...\n", srv.Name, srv.Address())
 		}
-		exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
+		exec := newSingleServerSSHExecutor(store, cmd.InOrStdin(), cmd.OutOrStdout())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()

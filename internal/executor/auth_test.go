@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -265,6 +266,16 @@ func TestHostKeyCallback_UnknownHostHandlerDeclineKeepsFailClosed(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "host key not recorded") {
 		t.Fatalf("declined host key must be rejected, got %v", err)
 	}
+	if !errors.Is(err, ErrUnknownHostKey) {
+		t.Fatalf("expected ErrUnknownHostKey sentinel, got %v", err)
+	}
+	var uKeyErr *UnknownHostKeyError
+	if !errors.As(err, &uKeyErr) {
+		t.Fatalf("expected UnknownHostKeyError type, got %T", err)
+	}
+	if uKeyErr.Address != hostname {
+		t.Errorf("uKeyErr.Address = %q, want %q", uKeyErr.Address, hostname)
+	}
 	data, readErr := os.ReadFile(knownHostsPath)
 	if readErr != nil {
 		t.Fatal(readErr)
@@ -291,6 +302,16 @@ func TestHostKeyCallback_UnknownHostHandlerDoesNotOverrideMismatch(t *testing.T)
 	err := callback("mismatch.test:22", &net.TCPAddr{IP: net.ParseIP("192.0.2.14"), Port: 22}, newTestHostKey(t))
 	if err == nil || !strings.Contains(err.Error(), "knownhosts key mismatch") {
 		t.Fatalf("mismatched host key must be rejected, got %v", err)
+	}
+	if !errors.Is(err, ErrHostKeyMismatch) {
+		t.Fatalf("expected ErrHostKeyMismatch sentinel, got %v", err)
+	}
+	var mKeyErr *HostKeyMismatchError
+	if !errors.As(err, &mKeyErr) {
+		t.Fatalf("expected HostKeyMismatchError type, got %T", err)
+	}
+	if mKeyErr.Hostname != "mismatch.test:22" {
+		t.Errorf("mKeyErr.Hostname = %q, want mismatch.test:22", mKeyErr.Hostname)
 	}
 	if called {
 		t.Fatal("prompt handler must not be called for a mismatched host key")

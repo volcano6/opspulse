@@ -86,10 +86,7 @@ var serverCreateUserCmd = &cobra.Command{
 
 func defaultCreateUserDeps(cmd *cobra.Command) createUserDeps {
 	store := server.NewDefaultStore()
-	exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(cmd.ErrOrStderr())
-	if stdinIsInteractive() {
-		exec = exec.WithUnknownHostKeyHandler(promptUnknownHostKey(cmd.InOrStdin(), cmd.OutOrStdout()))
-	}
+	exec := newSingleServerSSHExecutor(store, cmd.InOrStdin(), cmd.OutOrStdout()).WithWarnWriter(cmd.ErrOrStderr())
 	return createUserDeps{
 		store:       store,
 		executor:    exec,

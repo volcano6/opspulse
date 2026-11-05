@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -186,8 +185,11 @@ func tofuHostKeyCallbackForWithWriterAndHandler(knownHostsPath string, warnWrite
 				if hostOnly == "" {
 					hostOnly = hostname
 				}
-				return fmt.Errorf("verify SSH host key for %s: knownhosts key mismatch (existing key recorded at %s). Run 'ssh-keygen -R %s' or remove the old key line to accept the new key",
-					hostname, strings.Join(locs, ", "), hostOnly)
+				return &HostKeyMismatchError{
+					Hostname:  hostname,
+					HostOnly:  hostOnly,
+					Locations: locs,
+				}
 			}
 			return fmt.Errorf("verify SSH host key for %s: %w", hostname, checkErr)
 		}
@@ -222,8 +224,14 @@ func tofuHostKeyCallbackForWithWriterAndHandler(knownHostsPath string, warnWrite
 		}
 
 		if !trustedByHandler && !trustedByEnv {
-			return fmt.Errorf("verify SSH host key for %s: host key not recorded in %s (key type: %s, fingerprint: %s). Connect once with 'ssh %s' to accept the key or set OPSPULSE_TRUST_NEW_HOST_KEY=1 to trust new hosts on first use",
-				hostname, knownHostsPath, key.Type(), fingerprint, sshHostHint(hostOnly, port))
+			return &UnknownHostKeyError{
+				Address:        hostname,
+				Host:           hostOnly,
+				Port:           port,
+				KeyType:        key.Type(),
+				Fingerprint:    fingerprint,
+				KnownHostsPath: knownHostsPath,
+			}
 		}
 
 		file, err = os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0o600)

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/volcano6/opspulse/internal/executor"
 )
 
 func TestParseProbeOutput_Healthy(t *testing.T) {
@@ -160,5 +162,34 @@ func TestFormatMethods(t *testing.T) {
 	}
 	if !strings.Contains(hUnreach.FormatStatus(), "UNREACHABLE") {
 		t.Errorf("FormatStatus() = %q, want UNREACHABLE", hUnreach.FormatStatus())
+	}
+
+	// Unknown host key
+	hUnknownKey := ServerHealth{
+		ReachErr: &executor.UnknownHostKeyError{
+			Address: "192.0.2.1:22",
+			KeyType: "ssh-ed25519",
+		},
+	}
+	computeOverallStatus(&hUnknownKey)
+	if hUnknownKey.OverallStatus != StatusUnknownHostKey {
+		t.Errorf("expected UNKNOWN_HOST_KEY, got %s", hUnknownKey.OverallStatus)
+	}
+	if !strings.Contains(hUnknownKey.FormatStatus(), "UNKNOWN_HOST_KEY") {
+		t.Errorf("FormatStatus() = %q, want UNKNOWN_HOST_KEY", hUnknownKey.FormatStatus())
+	}
+
+	// Mismatched host key
+	hMismatchKey := ServerHealth{
+		ReachErr: &executor.HostKeyMismatchError{
+			Hostname: "192.0.2.2:22",
+		},
+	}
+	computeOverallStatus(&hMismatchKey)
+	if hMismatchKey.OverallStatus != StatusHostKeyMismatch {
+		t.Errorf("expected HOST_KEY_MISMATCH, got %s", hMismatchKey.OverallStatus)
+	}
+	if !strings.Contains(hMismatchKey.FormatStatus(), "HOST_KEY_MISMATCH") {
+		t.Errorf("FormatStatus() = %q, want HOST_KEY_MISMATCH", hMismatchKey.FormatStatus())
 	}
 }

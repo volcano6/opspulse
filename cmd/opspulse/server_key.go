@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,7 @@ var serverSetupKeyCmd = &cobra.Command{
   ops server setup-key web-01                     # 生成并安装专用密钥
   ops server setup-key web-01 --remove-password   # 密钥可用后同时清除明文密码`,
 	Args: cobra.ExactArgs(1),
-	RunE: func(_ *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		store := server.NewDefaultStore()
 		srv, err := store.Get(args[0])
 		if err != nil {
@@ -62,7 +63,8 @@ var serverSetupKeyCmd = &cobra.Command{
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var output bytes.Buffer
-		result, err := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr).Execute(
+		exec := newSingleServerSSHExecutor(store, cmd.InOrStdin(), cmd.OutOrStdout())
+		result, err := exec.Execute(
 			ctx,
 			executor.NewServerTarget(passwordServer),
 			"setup-key",
@@ -83,7 +85,7 @@ var serverSetupKeyCmd = &cobra.Command{
 		fmt.Printf("SSH key installed for %q and bound to %s. The remote password was not changed.\n", srv.Name, storedKeyPath)
 
 		if serverSetupKeyRemovePassword {
-			return removePasswordAfterKeyVerification(store, srv, storedKeyPath)
+			return removePasswordAfterKeyVerification(store, srv, storedKeyPath, cmd.InOrStdin(), cmd.OutOrStdout())
 		}
 		return nil
 	},
@@ -97,7 +99,7 @@ var serverSetupKeyCmd = &cobra.Command{
 // mistaken for a working key. Only after that succeeds is the password deleted
 // from servers.yaml; on failure it is kept, because locking the user out of a
 // host is far worse than leaving a secret in a 0600 file.
-func removePasswordAfterKeyVerification(store *server.Store, srv *server.Server, storedKeyPath string) error {
+func removePasswordAfterKeyVerification(store *server.Store, srv *server.Server, storedKeyPath string, in io.Reader, out io.Writer) error {
 	keySrv := *srv
 	keySrv.KeyPath = storedKeyPath
 	keySrv.Password = ""
@@ -106,7 +108,7 @@ func removePasswordAfterKeyVerification(store *server.Store, srv *server.Server,
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
+	exec := newSingleServerSSHExecutor(store, in, out)
 	if _, _, err := exec.Test(ctx, executor.NewServerTarget(keySrv)); err != nil {
 		return fmt.Errorf("pure key authentication for %q failed, so the password was kept: %w\n\ncheck that the remote sshd_config allows PubkeyAuthentication", srv.Name, err)
 	}

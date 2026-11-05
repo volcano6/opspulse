@@ -3,6 +3,7 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -53,7 +54,13 @@ func InspectServer(ctx context.Context, srv server.Server, exec *executor.SSHExe
 		if health.ReachErr == nil && res != nil && res.Error != nil {
 			health.ReachErr = res.Error
 		}
-		health.OverallStatus = StatusUnreachable
+		if errors.Is(health.ReachErr, executor.ErrUnknownHostKey) {
+			health.OverallStatus = StatusUnknownHostKey
+		} else if errors.Is(health.ReachErr, executor.ErrHostKeyMismatch) {
+			health.OverallStatus = StatusHostKeyMismatch
+		} else {
+			health.OverallStatus = StatusUnreachable
+		}
 		return health
 	}
 
@@ -156,6 +163,14 @@ func parseDockerSection(section string, health *ServerHealth) {
 
 func computeOverallStatus(health *ServerHealth) {
 	if health.ReachErr != nil {
+		if errors.Is(health.ReachErr, executor.ErrUnknownHostKey) {
+			health.OverallStatus = StatusUnknownHostKey
+			return
+		}
+		if errors.Is(health.ReachErr, executor.ErrHostKeyMismatch) {
+			health.OverallStatus = StatusHostKeyMismatch
+			return
+		}
 		health.OverallStatus = StatusUnreachable
 		return
 	}

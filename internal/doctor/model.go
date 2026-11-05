@@ -19,6 +19,10 @@ const (
 	StatusCritical HealthStatus = "CRITICAL"
 	// StatusUnreachable indicates the server could not be reached via SSH.
 	StatusUnreachable HealthStatus = "UNREACHABLE"
+	// StatusUnknownHostKey indicates the server's SSH host key is not recorded in known_hosts.
+	StatusUnknownHostKey HealthStatus = "UNKNOWN_HOST_KEY"
+	// StatusHostKeyMismatch indicates the server's SSH host key conflicts with known_hosts.
+	StatusHostKeyMismatch HealthStatus = "HOST_KEY_MISMATCH"
 	// StatusNA indicates the component is not applicable or not installed.
 	StatusNA HealthStatus = "N/A"
 )
@@ -64,6 +68,10 @@ func (s *ServerHealth) FormatStatus() string {
 		return "\033[31m🔴 CRITICAL\033[0m"
 	case StatusUnreachable:
 		return "\033[90m⚪ UNREACHABLE\033[0m"
+	case StatusUnknownHostKey:
+		return "\033[35m🔐 UNKNOWN_HOST_KEY\033[0m"
+	case StatusHostKeyMismatch:
+		return "\033[31m⛔ HOST_KEY_MISMATCH\033[0m"
 	default:
 		return string(s.OverallStatus)
 	}
