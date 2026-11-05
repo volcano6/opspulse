@@ -238,8 +238,8 @@ func TestSettingsSummary(t *testing.T) {
 	if got := settingsSummary(secret.Settings{Vault: "Personal"}); got != "vault Personal" {
 		t.Errorf("settingsSummary(vault only) = %q", got)
 	}
-	got := settingsSummary(secret.Settings{Vault: "Personal", Account: "example.1password.com"})
-	if got != "vault Personal, account example.1password.com" {
+	got := settingsSummary(secret.Settings{Vault: "Personal", Account: "my-account"})
+	if got != "vault Personal, account my-account" {
 		t.Errorf("settingsSummary() = %q", got)
 	}
 }
@@ -283,6 +283,40 @@ func TestOnePasswordCommandWiring(t *testing.T) {
 	}
 	if onePasswordRestoreCmd.ValidArgsFunction == nil {
 		t.Error("restore should complete server names")
+	}
+}
+
+// TestOnePasswordHelpPinsBackupModel keeps the user-facing contract aligned
+// with the storage model: new backups are one per-machine Secure Note, while
+// the old per-server Login items remain readable only for migration.
+func TestOnePasswordHelpPinsBackupModel(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		help    string
+		wants   []string
+	}{
+		{
+			name:    "parent help",
+			command: "ops 1p",
+			help:    onePasswordCmd.Long,
+			wants:   []string{"Secure Note", "opspulse_inventory_<hostname>", "Login", "只读兼容"},
+		},
+		{
+			name:    "backup help",
+			command: "ops 1p backup",
+			help:    onePasswordBackupCmd.Long,
+			wants:   []string{"Secure Note", "opspulse_inventory_<hostname>"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, want := range tc.wants {
+				if !strings.Contains(tc.help, want) {
+					t.Errorf("%s help no longer mentions %q:\n%s", tc.command, want, tc.help)
+				}
+			}
+		})
 	}
 }
 

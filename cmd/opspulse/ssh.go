@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,6 +25,12 @@ import (
 	"github.com/volcano6/opspulse/internal/server"
 	"golang.org/x/term"
 )
+
+// stdinIsTerminal reports whether standard input is attached to an interactive terminal.
+// It is declared as a package-level variable to allow overriding in unit tests.
+var stdinIsTerminal = func() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
 
 var sshCmd = &cobra.Command{
 	Use:   "ssh [name] [flags] [-- <ssh_args...>]",
@@ -49,6 +56,9 @@ var sshCmd = &cobra.Command{
 		store := server.NewDefaultStore()
 
 		if len(args) == 0 {
+			if !stdinIsTerminal() {
+				return errors.New("interactive server selection requires a terminal; specify the server name explicitly (e.g. 'ops ssh <server> --exec \"<cmd>\"')")
+			}
 			servers, err := store.List()
 			if err != nil {
 				return err
@@ -69,6 +79,12 @@ var sshCmd = &cobra.Command{
 				return fmt.Errorf("unexpected argument %q: arguments after the server name are passed to ssh(1) as options, so a bare word is read as the host name; run a remote command with --exec %q instead",
 					extraArgs[0], strings.Join(extraArgs, " "))
 			}
+		}
+
+		// Fail-closed guard against headless invocation hanging waiting for stdin (V050-04).
+		if !stdinIsTerminal() && strings.TrimSpace(sshExec) == "" && len(extraArgs) == 0 {
+			return fmt.Errorf("standard input is not a terminal; cannot start an interactive SSH session.\n  - To run a remote command, pass --exec (e.g. 'ops ssh %s --exec \"<cmd>\"') or use 'ops exec %s <cmd>'\n  - To establish port forwarding or pass ssh options, use '--' (e.g. 'ops ssh %s -- -N -L ...')",
+				serverName, serverName, serverName)
 		}
 
 		srv, err := store.Get(serverName)
@@ -123,7 +139,7 @@ var sshCmd = &cobra.Command{
 		}
 
 		interactive := !execMode && len(extraArgs) == 0 && !sshNoTitle
-		shouldFilter := interactive && term.IsTerminal(int(os.Stdin.Fd()))
+		shouldFilter := interactive && stdinIsTerminal()
 		if interactive {
 			setTerminalTitle(srv.Name)
 			defer resetTerminalTitle()

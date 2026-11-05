@@ -180,6 +180,29 @@ func TestValidateServerName(t *testing.T) {
 	}
 }
 
+func TestNormalizeServerName(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "web_01", want: "web-01"},
+		{in: "a__b", want: "a--b"},
+		{in: "web-01", want: "web-01"},
+		{in: "web.01", want: "web.01"},
+	}
+	for _, tc := range tests {
+		if got := NormalizeServerName(tc.in); got != tc.want {
+			t.Errorf("NormalizeServerName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Normalisation has one job. A dotted name must still fail validation, so
+	// callers cannot mistake NormalizeServerName for a full sanitiser.
+	if err := ValidateServerName(NormalizeServerName("web.01")); err == nil {
+		t.Error("a dotted name passed validation after normalisation")
+	}
+}
+
 func TestServer_Address(t *testing.T) {
 	tests := []struct {
 		name string

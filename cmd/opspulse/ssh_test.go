@@ -883,3 +883,92 @@ func TestMatchHostPassword_DeterministicLongestMatch(t *testing.T) {
 		t.Errorf("expected empty string for unknown host, got %q", got)
 	}
 }
+
+func TestHeadlessSSHFailsFast(t *testing.T) {
+	origTerminal := stdinIsTerminal
+	defer func() {
+		stdinIsTerminal = origTerminal
+		sshExec = ""
+	}()
+
+	// 1. In headless/non-TTY mode, invoking ops ssh <server> without --exec or extra args fails immediately.
+	stdinIsTerminal = func() bool { return false }
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh", "ghost"})
+	err := rootCmd.Execute()
+	if err == nil {
+		t.Fatal("rootCmd.Execute(ssh ghost) in non-TTY mode = nil, want fail-closed error")
+	}
+	if !strings.Contains(err.Error(), "standard input is not a terminal") {
+		t.Errorf("error = %q, want it to report non-terminal stdin", err)
+	}
+	if !strings.Contains(err.Error(), "--exec") || !strings.Contains(err.Error(), "ops exec") {
+		t.Errorf("error = %q, want actionable fix advice", err)
+	}
+
+	// 2. Headless invocation with empty/whitespace --exec also fails fast.
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh", "ghost", "--exec", "   "})
+	err = rootCmd.Execute()
+	if err == nil {
+		t.Fatal("rootCmd.Execute(ssh ghost --exec '   ') in non-TTY mode = nil, want fail-closed error")
+	}
+	if !strings.Contains(err.Error(), "standard input is not a terminal") {
+		t.Errorf("error = %q, want it to report non-terminal stdin for whitespace exec", err)
+	}
+
+	// 3. Headless invocation without server argument fails fast before interactive menu.
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh"})
+	err = rootCmd.Execute()
+	if err == nil {
+		t.Fatal("rootCmd.Execute(ssh) without server in non-TTY mode = nil, want fail-closed error")
+	}
+	if !strings.Contains(err.Error(), "interactive server selection requires a terminal") {
+		t.Errorf("error = %q, want it to reject headless interactive menu", err)
+	}
+
+	// 4. Non-TTY with --exec is permitted past the headless check.
+	// (ghost does not exist, so it stops at store lookup rather than terminal error).
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh", "ghost", "--exec", "uptime"})
+	err = rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected server lookup error for nonexistent server")
+	}
+	if strings.Contains(err.Error(), "standard input is not a terminal") {
+		t.Errorf("expected --exec to bypass headless check, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "server not found") {
+		t.Errorf("expected server not found error, got: %v", err)
+	}
+
+	// 5. Non-TTY with explicit ssh options (e.g. port forwarding) is permitted past the headless check.
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh", "ghost", "--", "-N", "-L", "8080:localhost:80"})
+	err = rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected server lookup error for nonexistent server")
+	}
+	if strings.Contains(err.Error(), "standard input is not a terminal") {
+		t.Errorf("expected explicit ssh options to bypass headless check, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "server not found") {
+		t.Errorf("expected server not found error, got: %v", err)
+	}
+
+	// 6. In interactive TTY mode, bare ops ssh <server> proceeds past headless check.
+	stdinIsTerminal = func() bool { return true }
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh", "ghost"})
+	err = rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected server lookup error for nonexistent server")
+	}
+	if strings.Contains(err.Error(), "standard input is not a terminal") {
+		t.Errorf("expected TTY mode to bypass headless check, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "server not found") {
+		t.Errorf("expected server not found error, got: %v", err)
+	}
+}
