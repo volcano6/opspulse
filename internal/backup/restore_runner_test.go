@@ -1050,3 +1050,47 @@ func TestRestoreRunner_RejectsUnsafeAlias(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreRunner_CleansScratchArtifactsOnSuccess(t *testing.T) {
+	manifestYAML := `format_version: 1
+app: blog
+compose_file: compose.yaml
+database:
+  engine: mysql
+  container: blog-db
+  dump: dumps/database.sql.gz
+volumes:
+  - original_name: blog_data
+    archive: volumes/blog_data/data.tar
+    target: /var/lib/mysql
+`
+	mock := &manifestRestoreExecutor{
+		manifests: map[string]string{
+			"/opt/blog/.opspulse/manifest.yaml": manifestYAML,
+		},
+	}
+	runner, _, job := newRestoreTestRunner(t, mock)
+
+	var buf bytes.Buffer
+	res, err := runner.Run(context.Background(), job, RestoreOptions{
+		SnapshotID:  "snap-abcdef1234567890",
+		StartPolicy: StartPolicyStart,
+	}, &buf)
+	if err != nil {
+		t.Fatalf("RestoreRunner.Run() error = %v", err)
+	}
+	if res.Status != "success" {
+		t.Fatalf("res.Status = %q, want success", res.Status)
+	}
+
+	foundCleanup := false
+	for _, task := range mock.executed {
+		if task == "cleanup-scratch-artifacts" {
+			foundCleanup = true
+			break
+		}
+	}
+	if !foundCleanup {
+		t.Errorf("cleanup-scratch-artifacts was not executed; tasks: %v", mock.executed)
+	}
+}

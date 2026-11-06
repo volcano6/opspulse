@@ -863,8 +863,28 @@ fi
 		return err
 	}
 
+	// Clean up temporary scratch archives (volumes/ and dumps/) on target host
+	// so the target disk does not permanently retain duplicated archive files.
+	cleanScratchArtifacts(ctx, execToUse, target, packageRoot, consoleOut)
+
 	_, _ = fmt.Fprintf(consoleOut, "🚀 Container app %q successfully restored and running on %s!\n", projectName, target.Name)
 	return nil
+}
+
+// cleanScratchArtifacts removes transient scratch volume archives and database dumps
+// on the target host once a restore has fully succeeded, avoiding permanent duplicate
+// disk usage.
+func cleanScratchArtifacts(ctx context.Context, exec executor.Executor, target executor.Target, projectDir string, consoleOut io.Writer) {
+	if projectDir == "" || projectDir == "." || projectDir == "/" {
+		return
+	}
+	dumpsDir := docker.ScratchDumpsDir(projectDir)
+	volumesDir := docker.ScratchVolumesDir(projectDir)
+	script := fmt.Sprintf("rm -rf %s %s", shellquote.Quote(dumpsDir), shellquote.Quote(volumesDir))
+	res, err := exec.Execute(ctx, target, "cleanup-scratch-artifacts", script, io.Discard)
+	if err != nil || (res != nil && !res.Success) {
+		_, _ = fmt.Fprintf(consoleOut, "Warning: failed to clean up temporary scratch archives under %s: %v\n", projectDir, err)
+	}
 }
 
 // databaseContainerName returns the container name the database import will

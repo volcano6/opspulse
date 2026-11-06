@@ -9,12 +9,14 @@ import (
 	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/volcano6/opspulse/internal/asset"
 	"github.com/volcano6/opspulse/internal/docker"
 	"github.com/volcano6/opspulse/internal/executor"
+	"github.com/volcano6/opspulse/internal/format"
 	"github.com/volcano6/opspulse/internal/pathutil"
 	"github.com/volcano6/opspulse/internal/shellquote"
 	"github.com/volcano6/opspulse/internal/storage"
@@ -256,6 +258,21 @@ func (r *Runner) RunContainerBackup(
 	staleRes, staleErr := execToUse.Execute(ctx, target, "clean-stale-dumps", staleCleanupScript, consoleOut)
 	if staleErr != nil || (staleRes != nil && !staleRes.Success) {
 		_, _ = fmt.Fprintf(consoleOut, "Warning: failed to remove stale scratch artifacts under %s: %v\n", scratchDir, staleErr)
+	}
+
+	// Verify source host disk headroom before creating volume archives or database dump
+	if len(info.Mounts) > 0 || isDatabase {
+		var dfBuf bytes.Buffer
+		dfScript := fmt.Sprintf("df -kP %s 2>/dev/null | awk 'NR==2 {print $4}'", shellquote.Quote(projectDir))
+		if dfRes, dfErr := execToUse.Execute(ctx, target, "check-source-disk", dfScript, &dfBuf); dfErr == nil && dfRes != nil && dfRes.Success {
+			if availKB, parseErr := strconv.ParseInt(strings.TrimSpace(dfBuf.String()), 10, 64); parseErr == nil && availKB > 0 {
+				const minSourceHeadroomKB = 1024 * 1024 // 1 GB
+				if availKB < minSourceHeadroomKB {
+					return nil, fmt.Errorf("源服务器 %s 磁盘空间极度匮乏（可用仅 %s，低于 1.00 GB 安全底线），已中止容器备份以防打满源机磁盘",
+						serverName, format.Bytes(availKB*1024))
+				}
+			}
+		}
 	}
 
 	manifest := &docker.ContainerManifest{

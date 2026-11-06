@@ -231,3 +231,89 @@ func TestApplyAliasPreservesProjectName(t *testing.T) {
 		t.Errorf("ApplyAlias(run) = %q, want the plan job name", got)
 	}
 }
+
+func TestVerifyTargetDiskHeadroom_SufficientSpace(t *testing.T) {
+	plan := singleServicePlan(t)
+	report := healthyReport("vps-b")
+	report.Disk = capability.DiskSpace{Status: capability.StatusOK, AvailableGB: 100, MountPoint: "/"}
+
+	reqs := &TargetDiskRequirements{
+		RestoredSnapshotBytes: 1024 * 1024 * 1024, // 1GB
+		VolumeRestoredBytes:   2 * 1024 * 1024 * 1024,
+	}
+
+	risks := VerifyTargetDiskHeadroom(plan, report, reqs)
+	if len(risks) != 0 {
+		t.Fatalf("VerifyTargetDiskHeadroom = %v, want no risks on 100GB disk", risks)
+	}
+}
+
+func TestVerifyTargetDiskHeadroom_InsufficientBlocksWithFull(t *testing.T) {
+	plan := singleServicePlan(t)
+	report := healthyReport("vps-b")
+	// Target only has 3.0 GB available
+	report.Disk = capability.DiskSpace{Status: capability.StatusOK, AvailableGB: 3.0, MountPoint: "/"}
+
+	// Migration requires 2.0 GB snapshot + 2.0 GB safety buffer = 4.0 GB (deficit: 1.0 GB)
+	reqs := &TargetDiskRequirements{
+		RestoredSnapshotBytes: 2 * 1024 * 1024 * 1024,
+	}
+
+	risks := VerifyTargetDiskHeadroom(plan, report, reqs)
+	if len(risks) != 1 || risks[0].Code != RiskTargetDiskFull {
+		t.Fatalf("VerifyTargetDiskHeadroom = %v, want 1 RiskTargetDiskFull", risks)
+	}
+	if !risks[0].isBlocker() {
+		t.Errorf("RiskTargetDiskFull must be a hard blocker")
+	}
+	if !strings.Contains(risks[0].Detail, "缺口") || !strings.Contains(risks[0].Detail, "安全底线") {
+		t.Errorf("detail missing deficit explanation: %s", risks[0].Detail)
+	}
+}
+
+func TestVerifyTargetDiskHeadroom_TightSpaceWarns(t *testing.T) {
+	plan := singleServicePlan(t)
+	report := healthyReport("vps-b")
+	// Available 4.0 GB
+	report.Disk = capability.DiskSpace{Status: capability.StatusOK, AvailableGB: 4.0, MountPoint: "/"}
+
+	// Requirement is 0.5 GB. 0.5 GB + 2.0 GB buffer = 2.5 GB <= 4.0 GB (passes blocker).
+	// But 4.0 GB < 0.5 GB + 5.0 GB (5.5 GB), so it triggers tight space warning.
+	reqs := &TargetDiskRequirements{
+		RestoredSnapshotBytes: 500 * 1024 * 1024,
+	}
+
+	risks := VerifyTargetDiskHeadroom(plan, report, reqs)
+	if len(risks) != 1 || risks[0].Code != RiskTargetDiskTight {
+		t.Fatalf("VerifyTargetDiskHeadroom = %v, want 1 RiskTargetDiskTight", risks)
+	}
+	if risks[0].isBlocker() {
+		t.Errorf("RiskTargetDiskTight must be a warning, not a blocker")
+	}
+}
+
+func TestVerifyTargetDiskHeadroom_MultiMountPointIndependent(t *testing.T) {
+	plan := singleServicePlan(t)
+	report := healthyReport("vps-b")
+	// Root / has only 2.5 GB available
+	report.Disk = capability.DiskSpace{Status: capability.StatusOK, AvailableGB: 2.5, MountPoint: "/"}
+	// Docker disk /var/lib/docker has 100 GB available
+	report.DockerRootDir = "/var/lib/docker"
+	report.DockerDisk = capability.DiskSpace{Status: capability.StatusOK, AvailableGB: 100.0, MountPoint: "/var/lib/docker"}
+
+	// Requirements:
+	// Project dir needs 1.5 GB (+2GB safety buffer = 3.5GB > 2.5GB -> FAILS on /)
+	// Docker needs 20 GB (+2GB safety buffer = 22GB < 100GB -> PASSES on /var/lib/docker)
+	reqs := &TargetDiskRequirements{
+		RestoredSnapshotBytes: 1500 * 1024 * 1024,
+		VolumeRestoredBytes:   20 * 1024 * 1024 * 1024,
+	}
+
+	risks := VerifyTargetDiskHeadroom(plan, report, reqs)
+	if len(risks) != 1 || risks[0].Code != RiskTargetDiskFull {
+		t.Fatalf("VerifyTargetDiskHeadroom = %v, want 1 RiskTargetDiskFull for /", risks)
+	}
+	if !strings.Contains(risks[0].Detail, `"/"`) {
+		t.Errorf("risk should fail on root mount, got: %s", risks[0].Detail)
+	}
+}

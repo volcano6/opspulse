@@ -274,3 +274,36 @@ func TestRemoteProberProbeParsesOutput(t *testing.T) {
 	}
 	assertReadOnlyScript(t, "probe script", exec.script)
 }
+
+func TestParseProbeOutputMountPointsAndHeadroom(t *testing.T) {
+	// 500GB disk with 95% used but 25GB free: should be partial (warning), not missing (blocker)
+	raw := strings.Join([]string{
+		"OS=Linux",
+		"DOCKER=present",
+		"DOCKER_DAEMON=running",
+		"DOCKER_ROOT=/var/lib/docker",
+		"DOCKER_DISK=524288000 498073600 26214400 95% /var/lib/docker",
+		"DISK=524288000 498073600 26214400 95% /",
+		"PATH=/data/web|yes|yes|/data|26214400",
+	}, "\n")
+
+	report := ParseProbeOutput("vps-large", raw)
+	if report.Disk.Status != StatusPartial {
+		t.Errorf("large disk with 25GB free status = %s, want partial", report.Disk.Status)
+	}
+	if report.Disk.MountPoint != "/" {
+		t.Errorf("disk mount_point = %q, want /", report.Disk.MountPoint)
+	}
+	if report.DockerRootDir != "/var/lib/docker" {
+		t.Errorf("docker_root_dir = %q, want /var/lib/docker", report.DockerRootDir)
+	}
+	if report.DockerDisk.MountPoint != "/var/lib/docker" || report.DockerDisk.AvailableGB < 20 {
+		t.Errorf("docker_disk = %+v, want mount /var/lib/docker with >20GB free", report.DockerDisk)
+	}
+	if len(report.Paths) != 1 {
+		t.Fatalf("paths len = %d, want 1", len(report.Paths))
+	}
+	if report.Paths[0].MountPoint != "/data" || report.Paths[0].AvailableKB != 26214400 {
+		t.Errorf("path check = %+v, want /data with 26214400 KB", report.Paths[0])
+	}
+}

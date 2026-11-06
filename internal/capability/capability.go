@@ -56,8 +56,12 @@ type Check struct {
 	// StatusPartial / StatusMissing on a directory). They are recorded
 	// separately from Status because apply has to tell "directory already
 	// exists" (a target conflict) apart from "directory is writable".
-	Exists   bool `json:"exists,omitempty" yaml:"exists,omitempty"`
-	Writable bool `json:"writable,omitempty" yaml:"writable,omitempty"`
+	Exists   bool   `json:"exists,omitempty" yaml:"exists,omitempty"`
+	Writable bool   `json:"writable,omitempty" yaml:"writable,omitempty"`
+	// MountPoint and AvailableKB record the underlying filesystem target
+	// for path checks when available.
+	MountPoint  string `json:"mount_point,omitempty" yaml:"mount_point,omitempty"`
+	AvailableKB int64  `json:"available_kb,omitempty" yaml:"available_kb,omitempty"`
 }
 
 // DiskSpace reports free space on the filesystem that holds the migration
@@ -68,6 +72,7 @@ type DiskSpace struct {
 	AvailableGB float64 `json:"available_gb,omitempty" yaml:"available_gb,omitempty"`
 	UsedPct     int     `json:"used_pct,omitempty" yaml:"used_pct,omitempty"`
 	Detail      string  `json:"detail,omitempty" yaml:"detail,omitempty"`
+	MountPoint  string  `json:"mount_point,omitempty" yaml:"mount_point,omitempty"`
 }
 
 // Report is the structured capability contract produced by Remote. It is the
@@ -89,6 +94,8 @@ type Report struct {
 	Paths         []Check   `json:"paths" yaml:"paths"`
 	Images        []Check   `json:"images,omitempty" yaml:"images,omitempty"`
 	Notes         []string  `json:"notes,omitempty" yaml:"notes,omitempty"`
+	DockerRootDir string    `json:"docker_root_dir,omitempty" yaml:"docker_root_dir,omitempty"`
+	DockerDisk    DiskSpace `json:"docker_disk,omitempty" yaml:"docker_disk,omitempty"`
 }
 
 // ProbeOptions tunes a capability probe.
@@ -385,22 +392,35 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   else
     echo "REGISTRY=unreachable"
   fi
+
+  opspulse_docker_root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo "/var/lib/docker")
+  if [ -n "$opspulse_docker_root" ]; then
+    echo "DOCKER_ROOT=$opspulse_docker_root"
+    echo "DOCKER_DISK=$(df -kP "$opspulse_docker_root" 2>/dev/null | awk 'NR==2 {print $2 " " $3 " " $4 " " $5 " " $6}')"
+  fi
 else
   echo "HELPER_IMAGE=unknown"
   echo "REGISTRY=unknown"
 fi
 
-echo "DISK=$(df -kP / 2>/dev/null | awk 'NR==2 {print $2 " " $3 " " $4 " " $5}')"
+echo "DISK=$(df -kP / 2>/dev/null | awk 'NR==2 {print $2 " " $3 " " $4 " " $5 " " $6}')"
 `
 
 const probeScriptPaths = `  if [ -e "$opspulse_path" ]; then opspulse_exists=yes; else opspulse_exists=no; fi
   if [ -e "$opspulse_path" ]; then
     if [ -w "$opspulse_path" ]; then opspulse_writable=yes; else opspulse_writable=no; fi
+    opspulse_target_dir="$opspulse_path"
   else
     opspulse_parent=$(dirname "$opspulse_path" 2>/dev/null)
     if [ -n "$opspulse_parent" ] && [ -w "$opspulse_parent" ]; then opspulse_writable=yes; else opspulse_writable=no; fi
+    opspulse_target_dir="$opspulse_parent"
   fi
-  echo "PATH=$opspulse_path|$opspulse_exists|$opspulse_writable"
+  opspulse_df=$(df -kP "$opspulse_target_dir" 2>/dev/null | awk 'NR==2 {print $6 "|" $4}')
+  if [ -n "$opspulse_df" ]; then
+    echo "PATH=$opspulse_path|$opspulse_exists|$opspulse_writable|$opspulse_df"
+  else
+    echo "PATH=$opspulse_path|$opspulse_exists|$opspulse_writable"
+  fi
 done
 `
 
@@ -456,6 +476,8 @@ func ParseProbeOutput(server, raw string) *Report {
 		Disk:          diskCheck(values),
 		Paths:         pathChecks(pathLines),
 		Images:        imageChecks(imageLines),
+		DockerRootDir: values["DOCKER_ROOT"],
+		DockerDisk:    parseDiskRaw(values["DOCKER_DISK"]),
 	}
 	report.Notes = reportHints(report)
 	return report
@@ -531,8 +553,12 @@ func registryCheck(values map[string]string) Check {
 	}
 }
 
-func diskCheck(values map[string]string) DiskSpace {
-	fields := strings.Fields(values["DISK"])
+func parseDiskRaw(raw string) DiskSpace {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DiskSpace{Status: StatusUnknown}
+	}
+	fields := strings.Fields(raw)
 	if len(fields) < 4 {
 		return DiskSpace{Status: StatusUnknown, Detail: "无法读取磁盘信息"}
 	}
@@ -550,8 +576,14 @@ func diskCheck(values map[string]string) DiskSpace {
 		AvailableGB: roundGB(availKB),
 		UsedPct:     usedPct,
 	}
+	if len(fields) >= 5 {
+		disk.MountPoint = fields[4]
+	}
+
 	switch {
-	case usedPct >= diskCriticalPct || disk.AvailableGB < diskCriticalFreeGB:
+	// 绝对可用空间低于 2GB，或者使用率超 90% 且可用空间少于 5GB 时，才判定为 Missing (Blocker)
+	// 避免在 500GB 盘使用了 95% 但仍有 25GB 时发生无脑误阻断
+	case disk.AvailableGB < diskCriticalFreeGB || (usedPct >= diskCriticalPct && disk.AvailableGB < diskWarnFreeGB):
 		disk.Status = StatusMissing
 		disk.Detail = fmt.Sprintf("磁盘空间不足：已用 %d%%，可用 %.1f GB", usedPct, disk.AvailableGB)
 	case usedPct >= diskWarnPct || disk.AvailableGB < diskWarnFreeGB:
@@ -561,6 +593,10 @@ func diskCheck(values map[string]string) DiskSpace {
 		disk.Detail = fmt.Sprintf("已用 %d%%，可用 %.1f GB", usedPct, disk.AvailableGB)
 	}
 	return disk
+}
+
+func diskCheck(values map[string]string) DiskSpace {
+	return parseDiskRaw(values["DISK"])
 }
 
 // Disk thresholds for migration feasibility. They are intentionally local to
@@ -581,7 +617,7 @@ func pathChecks(lines []string) []Check {
 	checks := make([]Check, 0, len(lines))
 	for _, line := range lines {
 		parts := strings.Split(line, "|")
-		if len(parts) != 3 {
+		if len(parts) < 3 {
 			continue
 		}
 		p, exists, writable := parts[0], parts[1], parts[2]
@@ -589,6 +625,12 @@ func pathChecks(lines []string) []Check {
 			Name:     p,
 			Exists:   exists == "yes",
 			Writable: writable == "yes",
+		}
+		if len(parts) >= 5 {
+			check.MountPoint = parts[3]
+			if kb, err := strconv.ParseInt(parts[4], 10, 64); err == nil {
+				check.AvailableKB = kb
+			}
 		}
 		switch {
 		case exists == "yes" && writable == "yes":

@@ -461,3 +461,48 @@ func TestDockerApplyJSONReportsOutcomes(t *testing.T) {
 		t.Errorf("services = %+v, want one successful service", doc.Services)
 	}
 }
+
+func TestDockerApplyBlocksOnTargetDiskInsufficient(t *testing.T) {
+	home := seedPlanServers(t, "vps-a", "vps-b")
+	resetDockerFlags(t)
+
+	fake := applyFake("vps-a", "vps-b")
+	fake.infos = map[string]*docker.ContainerInfo{"blog-db": planContainerInfo()}
+	// Target host only has 1.0 GB available (below 2GB safety buffer)
+	targetReport := fake.reports["vps-b"]
+	targetReport.Disk = capability.DiskSpace{
+		Status:      capability.StatusMissing,
+		AvailableGB: 1.0,
+		TotalGB:     40.0,
+		UsedPct:     98,
+		Detail:      "磁盘空间不足：已用 98%，可用 1.0 GB",
+		MountPoint:  "/",
+	}
+	installPlanRemote(t, fake)
+
+	migrator := &fakeApplyMigrator{}
+	installFakeApplyMigrator(t, migrator)
+
+	path := writeApplyPlan(t, home, "vps-a", "vps-b", planContainerInfo())
+
+	// 1. Dry run should block and report the disk blocker
+	out, err := runApplyOps(t, "docker", "apply", path, "--dry-run")
+	if err == nil || !strings.Contains(err.Error(), "hard blocker") {
+		t.Fatalf("dry-run should fail on hard blocker, got error: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "磁盘空间不足") && !strings.Contains(out, "可用空间不足") {
+		t.Errorf("dry-run output missing disk explanation:\n%s", out)
+	}
+	if len(migrator.calls) != 0 {
+		t.Errorf("dry-run executed migrator calls: %v", migrator.calls)
+	}
+
+	// 2. Normal execution should abort without running migration
+	out, err = runApplyOps(t, "docker", "apply", path, "--yes")
+	if err == nil {
+		t.Fatalf("apply should abort on disk blocker, got nil error\n%s", out)
+	}
+	if len(migrator.calls) != 0 {
+		t.Errorf("migration was executed despite disk blocker: %v", migrator.calls)
+	}
+}

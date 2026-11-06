@@ -8,6 +8,7 @@ import (
 
 	"github.com/volcano6/opspulse/internal/capability"
 	"github.com/volcano6/opspulse/internal/docker"
+	"github.com/volcano6/opspulse/internal/format"
 )
 
 // Apply-time risk codes. They extend the plan vocabulary with the checks that
@@ -551,4 +552,171 @@ func appendUnique(values []string, value string) []string {
 		}
 	}
 	return append(values, value)
+}
+
+// TargetDiskSafetyBufferBytes 是目标机每个受影响挂载点的安全底线保留（2.0 GB）
+const TargetDiskSafetyBufferBytes int64 = 2 * 1024 * 1024 * 1024
+
+// TargetDiskWarnBufferBytes 是目标机每个受影响挂载点的偏紧警告阈值（5.0 GB）
+const TargetDiskWarnBufferBytes int64 = 5 * 1024 * 1024 * 1024
+
+// TargetDiskRequirements captures the estimated or exact byte requirements
+// for one or more services being migrated onto the target.
+type TargetDiskRequirements struct {
+	// RestoredSnapshotBytes is the uncompressed file tree bytes being restored by restic.
+	RestoredSnapshotBytes int64
+	// VolumeTarBytes is the archive tar size of named volumes in the scratch directory.
+	VolumeTarBytes int64
+	// VolumeRestoredBytes is the unpacked data size of named volumes inside Docker.
+	VolumeRestoredBytes int64
+	// DatabaseDumpBytes is the compressed logical dump size in the scratch directory.
+	DatabaseDumpBytes int64
+	// DatabaseRestoredBytes is the expanded physical database table/log space inside Docker.
+	DatabaseRestoredBytes int64
+	// MissingImageBytes is the uncompressed image layers for images not present on the target.
+	MissingImageBytes int64
+}
+
+// TotalPeakBytes calculates the overall peak disk bytes required across all components.
+func (r TargetDiskRequirements) TotalPeakBytes() int64 {
+	return r.RestoredSnapshotBytes + r.VolumeTarBytes + r.VolumeRestoredBytes +
+		r.DatabaseDumpBytes + r.DatabaseRestoredBytes + r.MissingImageBytes
+}
+
+type targetMountUsage struct {
+	MountPoint     string
+	AvailableBytes int64
+	RequiredBytes  int64
+}
+
+// VerifyTargetDiskHeadroom evaluates whether the target host has enough disk headroom
+// across all affected mount points (project dir, docker root, and bind mounts) to safely
+// absorb the migration without risking an out-of-space crash.
+func VerifyTargetDiskHeadroom(plan *Plan, report *capability.Report, reqs *TargetDiskRequirements) []Risk {
+	if report == nil {
+		return nil
+	}
+
+	mounts := make(map[string]*targetMountUsage)
+	getOrCreateMount := func(mountPoint string, availBytes int64) *targetMountUsage {
+		if mountPoint == "" {
+			mountPoint = "/"
+		}
+		if m, ok := mounts[mountPoint]; ok {
+			if m.AvailableBytes == 0 && availBytes > 0 {
+				m.AvailableBytes = availBytes
+			}
+			return m
+		}
+		m := &targetMountUsage{
+			MountPoint:     mountPoint,
+			AvailableBytes: availBytes,
+		}
+		mounts[mountPoint] = m
+		return m
+	}
+
+	// 1. Root / Default mount point
+	rootMount := "/"
+	if report.Disk.MountPoint != "" {
+		rootMount = report.Disk.MountPoint
+	}
+	rootAvailBytes := int64(report.Disk.AvailableGB * 1024 * 1024 * 1024)
+	defaultMount := getOrCreateMount(rootMount, rootAvailBytes)
+
+	// 2. Map path checks from report
+	pathToMount := make(map[string]*targetMountUsage, len(report.Paths))
+	for _, check := range report.Paths {
+		if check.MountPoint != "" && check.AvailableKB > 0 {
+			m := getOrCreateMount(check.MountPoint, check.AvailableKB*1024)
+			pathToMount[check.Name] = m
+		}
+	}
+
+	// Helper to resolve mount for a given path
+	resolveMountForPath := func(p string) *targetMountUsage {
+		p = strings.TrimSpace(p)
+		if m, ok := pathToMount[p]; ok {
+			return m
+		}
+		for pathName, m := range pathToMount {
+			if strings.HasPrefix(p, pathName) {
+				return m
+			}
+		}
+		return defaultMount
+	}
+
+	// 3. Docker root mount point
+	var dockerMount *targetMountUsage = defaultMount
+	if report.DockerDisk.MountPoint != "" && report.DockerDisk.AvailableGB > 0 {
+		dockerAvailBytes := int64(report.DockerDisk.AvailableGB * 1024 * 1024 * 1024)
+		dockerMount = getOrCreateMount(report.DockerDisk.MountPoint, dockerAvailBytes)
+	} else if report.DockerRootDir != "" {
+		dockerMount = resolveMountForPath(report.DockerRootDir)
+	}
+
+	// Find project mount point
+	var projectMount *targetMountUsage = defaultMount
+	if plan != nil && len(plan.Services) > 0 {
+		svc := plan.Services[0]
+		targetDir := svc.Config.ComposeWorkingDir
+		for _, tp := range svc.TargetPaths {
+			if tp.Kind == "compose_project" && tp.Target != "" {
+				targetDir = tp.Target
+				break
+			}
+		}
+		if targetDir != "" {
+			projectMount = resolveMountForPath(targetDir)
+		}
+	}
+
+	// If no explicit requirements provided, we ensure baseline headroom (Safety buffer)
+	if reqs == nil {
+		reqs = &TargetDiskRequirements{}
+	}
+
+	// Allocate requirements to respective mounts:
+	// - Project Mount: RestoredSnapshotBytes + VolumeTarBytes + DatabaseDumpBytes
+	projectMount.RequiredBytes += reqs.RestoredSnapshotBytes + reqs.VolumeTarBytes + reqs.DatabaseDumpBytes
+
+	// - Docker Mount: VolumeRestoredBytes + DatabaseRestoredBytes + MissingImageBytes
+	dockerMount.RequiredBytes += reqs.VolumeRestoredBytes + reqs.DatabaseRestoredBytes + reqs.MissingImageBytes
+
+	var risks []Risk
+	// Sort mount points for deterministic output
+	var keys []string
+	for k := range mounts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		m := mounts[k]
+		if m.AvailableBytes <= 0 {
+			continue
+		}
+		requiredWithBuffer := m.RequiredBytes + TargetDiskSafetyBufferBytes
+		if m.AvailableBytes < requiredWithBuffer {
+			deficit := requiredWithBuffer - m.AvailableBytes
+			detail := fmt.Sprintf("目标机挂载点 %q 可用空间不足：可用 %s，预估迁移峰值需 %s（缺口 %s，含 2.00 GB 安全底线）",
+				m.MountPoint, format.Bytes(m.AvailableBytes), format.Bytes(m.RequiredBytes), format.Bytes(deficit))
+			risks = append(risks, Risk{
+				Code:   RiskTargetDiskFull,
+				Detail: detail,
+				Action: fmt.Sprintf("在目标机挂载点 %s 清理或扩容后再执行迁移", m.MountPoint),
+			})
+		} else if m.AvailableBytes < m.RequiredBytes+TargetDiskWarnBufferBytes {
+			detail := fmt.Sprintf("目标机挂载点 %q 空间偏紧：可用 %s，预估迁移峰值需 %s（迁移后剩余低于 5.00 GB 预警线）",
+				m.MountPoint, format.Bytes(m.AvailableBytes), format.Bytes(m.RequiredBytes))
+			risks = append(risks, Risk{
+				Code:   RiskTargetDiskTight,
+				Detail: detail,
+				Action: fmt.Sprintf("确认目标机挂载点 %s 有足够余量，避免并发操作写满磁盘", m.MountPoint),
+			})
+		}
+	}
+
+	return risks
 }

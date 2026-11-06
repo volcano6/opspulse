@@ -138,6 +138,7 @@ func runDockerApply(cmd *cobra.Command, args []string) error {
 	risks.Add(migration.VerifyTarget(plan, targetContainers, targetReport.Paths)...)
 	risks.Add(migration.VerifyTargetImages(plan, targetReport)...)
 	risks.Add(migration.AdjustmentRisks(plan)...)
+	risks.Add(migration.VerifyTargetDiskHeadroom(plan, targetReport, nil)...)
 
 	blockedServices := map[string]string{}
 	planWideBlocker := ""
@@ -523,6 +524,39 @@ func (m *engineDockerApplyMigrator) Migrate(ctx context.Context, plan *migration
 		return fmt.Errorf("读取刚写入的备份作业 %q 失败: %w", res.JobName, err)
 	}
 
+	// Gate 2: Post-backup exact disk headroom verification.
+	// Now that the backup snapshot exists in the repository, we know the exact uncompressed
+	// file tree bytes and can estimate volume/database expansion factors before touching target.
+	var reqs migration.TargetDiskRequirements
+	if res.RunRecord != nil && res.RunRecord.TotalBytes > 0 {
+		reqs.RestoredSnapshotBytes = res.RunRecord.TotalBytes
+	}
+	if len(service.Volumes) > 0 {
+		// Volume tar unpacking requires duplicated space in Docker volumes
+		reqs.VolumeRestoredBytes = reqs.RestoredSnapshotBytes / 2
+	}
+	if res.IsDatabase {
+		// Logical dumps expand substantially (~5x) upon restoration into physical databases
+		dumpEst := reqs.RestoredSnapshotBytes / 3
+		reqs.DatabaseRestoredBytes = dumpEst * 5
+	}
+
+	targetTarget, tErr := executor.ResolveTarget(serverStore, plan.Target.Server)
+	if tErr == nil {
+		targetReport, pErr := newDockerRemote(targetTarget).Probe(ctx, targetTarget, capability.ProbeOptions{
+			Paths: migration.PlanTargetPaths(plan),
+		})
+		if pErr == nil {
+			postRisks := migration.VerifyTargetDiskHeadroom(plan, targetReport, &reqs)
+			for _, r := range postRisks {
+				if r.Code == migration.RiskTargetDiskFull {
+					return fmt.Errorf("目标服务器磁盘空间不足，拒绝执行恢复以防打满磁盘并导致系统宕机：%s（源机已成功创建备份快照 %s，可随时重试或手工恢复）",
+						r.Detail, res.SnapshotID)
+				}
+			}
+		}
+	}
+
 	restoreRunner := backup.NewRestoreRunner(exec, serverStore, storage.NewRestoreRepo(db), store, assetStore)
 	adjustment := migration.Adjustments(service)
 	if !adjustment.Any() {
@@ -661,6 +695,15 @@ func applyTargetAdjustment(
 			return fmt.Errorf("导入数据库失败: %w", err)
 		}
 	}
+
+	// Clean up transient scratch archives (volumes/ and dumps/) on target host
+	// so the target disk does not permanently retain duplicated archive files.
+	cleanupScript := fmt.Sprintf("rm -rf %s %s",
+		shellquote.Quote(docker.ScratchDumpsDir(projectDir)),
+		shellquote.Quote(docker.ScratchVolumesDir(projectDir)),
+	)
+	_, _ = runApplyScript(ctx, exec, target, "apply-cleanup-scratch", cleanupScript, io.Discard)
+
 	return nil
 }
 
