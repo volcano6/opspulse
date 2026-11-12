@@ -3,12 +3,10 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/volcano6/opspulse/internal/executor"
@@ -257,44 +254,12 @@ func preflightControlMaster(sshPath string, srv server.Server, reconnect bool) {
 	if !server.ControlMasterEnabled() || sshNoControlMaster {
 		return
 	}
-	sockPath, err := server.ControlMasterSocketFor(srv.User, srv.Host, srv.Port)
-	if err != nil {
-		return
-	}
-	if _, err := os.Stat(sockPath); err != nil {
-		return
-	}
-
 	if reconnect {
 		_ = server.CleanupControlMaster(sshPath, srv.User, srv.Host, srv.Port)
 		fmt.Fprintf(os.Stderr, "🔄 Cleared existing SSH multiplexing session for %s\n", srv.Name)
 		return
 	}
-
-	// 1. Fast standard-library check: does the unix socket answer connections?
-	conn, err := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
-	if err != nil {
-		// Connection refused -> stale socket file from crashed/killed process
-		_ = os.Remove(sockPath)
-		return
-	}
-	_ = conn.Close()
-
-	// 2. The socket is listening. Verify that OpenSSH Master responds to MUX check.
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, sshPath, "-O", "check", "-S", sockPath, srv.Address())
-	out, _ := cmd.CombinedOutput()
-
-	if ctx.Err() == context.DeadlineExceeded {
-		fmt.Fprintf(os.Stderr, "⚠️  Existing SSH multiplex session for %s is unresponsive; cleaning up...\n", srv.Name)
-		_ = server.CleanupControlMaster(sshPath, srv.User, srv.Host, srv.Port)
-		return
-	}
-
-	if !strings.Contains(string(out), "Master running") {
-		_ = server.CleanupControlMaster(sshPath, srv.User, srv.Host, srv.Port)
-	}
+	_ = server.IsControlMasterActive(sshPath, srv.User, srv.Host, srv.Port)
 }
 
 // buildSSHArgs builds the argv for the system ssh client.

@@ -361,3 +361,83 @@ func TestExecuteFilteredNoMatchGoesToStderr(t *testing.T) {
 		t.Errorf("stderr is missing the no-match notice: %q", stderr.String())
 	}
 }
+
+func TestBuildControlMasterExecArgs(t *testing.T) {
+	sockPath := "/tmp/mock-cm/root@10.0.0.1:22"
+
+	// Case 1: default root and default port 22
+	srv1 := server.Server{
+		Name: "vps-1",
+		Host: "10.0.0.1",
+		Port: 22,
+		User: "root",
+	}
+	args1 := buildControlMasterExecArgs(sockPath, srv1, "uptime")
+	want1 := []string{
+		"-o", "BatchMode=yes",
+		"-o", "ControlMaster=no",
+		"-S", sockPath,
+		"root@10.0.0.1",
+		"uptime",
+	}
+	if strings.Join(args1, " ") != strings.Join(want1, " ") {
+		t.Errorf("buildControlMasterExecArgs() =\n%v\nwant:\n%v", args1, want1)
+	}
+
+	// Case 2: custom port 2222 and user alice
+	srv2 := server.Server{
+		Name: "vps-2",
+		Host: "10.0.0.2",
+		Port: 2222,
+		User: "alice",
+	}
+	args2 := buildControlMasterExecArgs(sockPath, srv2, "df -h /")
+	want2 := []string{
+		"-o", "BatchMode=yes",
+		"-o", "ControlMaster=no",
+		"-S", sockPath,
+		"-p", "2222",
+		"alice@10.0.0.2",
+		"df -h /",
+	}
+	if strings.Join(args2, " ") != strings.Join(want2, " ") {
+		t.Errorf("buildControlMasterExecArgs() =\n%v\nwant:\n%v", args2, want2)
+	}
+}
+
+func TestTryControlMasterExecDisabledOrMissing(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. When disabled via env
+	t.Setenv("OPSPULSE_SSH_CONTROL_MASTER", "0")
+	srv := &server.Server{Name: "vps-test", Host: "10.0.0.1", User: "root", Port: 22}
+	handled, err := tryControlMasterExec(ctx, srv, "uptime", io.Discard, io.Discard)
+	if handled {
+		t.Error("tryControlMasterExec reported handled=true when disabled via env")
+	}
+	if err != nil {
+		t.Errorf("tryControlMasterExec returned unexpected error: %v", err)
+	}
+
+	// 2. Reject legacy 1P refs
+	t.Setenv("OPSPULSE_SSH_CONTROL_MASTER", "1")
+	srv1P := &server.Server{Name: "vps-1p", Host: "10.0.0.1", User: "root", Port: 22, Password: "op://vault/item/password"}
+	handled1P, err1P := tryControlMasterExec(ctx, srv1P, "uptime", io.Discard, io.Discard)
+	if handled1P {
+		t.Error("tryControlMasterExec reported handled=true for legacy 1P refs")
+	}
+	if err1P == nil {
+		t.Error("expected error for legacy 1P ref, got nil")
+	}
+
+	// 3. When socket does not exist
+	srvNormal := &server.Server{Name: "vps-normal", Host: "192.0.2.1", User: "root", Port: 22}
+	handledNorm, errNorm := tryControlMasterExec(ctx, srvNormal, "uptime", io.Discard, io.Discard)
+	if handledNorm {
+		t.Error("tryControlMasterExec reported handled=true when socket does not exist")
+	}
+	if errNorm != nil {
+		t.Errorf("tryControlMasterExec returned unexpected error: %v", errNorm)
+	}
+}
+

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -192,3 +193,50 @@ func ControlMasterConfigLines() []string {
 		"    TCPKeepAlive yes",
 	}
 }
+
+// IsControlMasterActive checks whether an active, responsive ControlMaster socket
+// exists for the given user, host, and port. If a stale or unresponsive socket is
+// detected, it is cleaned up and false is returned.
+func IsControlMasterActive(sshPath, user, host string, port int) bool {
+	if !ControlMasterEnabled() {
+		return false
+	}
+	sockPath, err := ControlMasterSocketFor(user, host, port)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(sockPath); err != nil {
+		return false
+	}
+
+	// 1. Fast standard-library check: does the unix socket answer connections?
+	conn, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
+	if err != nil {
+		// Connection refused -> stale socket file from crashed/killed process
+		_ = os.Remove(sockPath)
+		return false
+	}
+	_ = conn.Close()
+
+	// 2. The socket is listening. If sshPath is provided, verify that OpenSSH Master responds.
+	if sshPath != "" {
+		dest := host
+		if port > 0 && port != 22 {
+			dest = fmt.Sprintf("%s:%d", host, port)
+		}
+		if user != "" {
+			dest = fmt.Sprintf("%s@%s", user, dest)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1000*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, sshPath, "-O", "check", "-S", sockPath, dest)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "Master running") {
+			_ = CleanupControlMaster(sshPath, user, host, port)
+			return false
+		}
+	}
+
+	return true
+}
+

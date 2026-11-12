@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ var (
 	execFilter         string
 	execParallel       string
 	execIncludeSkipped bool
+	execNoControlMaster bool
 )
 
 var execCmd = &cobra.Command{
@@ -108,6 +110,13 @@ flag 必须写在服务器名之前：服务器名之后的一切都是远程命
 			var cancelTimeout context.CancelFunc
 			ctx, cancelTimeout = context.WithTimeout(ctx, execTimeout)
 			defer cancelTimeout()
+		}
+
+		if !execNoControlMaster {
+			handled, cmErr := tryControlMasterExec(ctx, srv, commandStr, os.Stdout, os.Stderr)
+			if handled {
+				return cmErr
+			}
 		}
 
 		target := executor.NewServerTarget(*srv)
@@ -355,11 +364,99 @@ func hasExecFilterToken(args []string) bool {
 	return false
 }
 
+// tryControlMasterExec attempts to execute commandStr on srv using an active ControlMaster socket.
+// It returns handled=false if ControlMaster is disabled, unavailable, or failed to connect before running,
+// signaling the caller to fall back to the standard executor.
+func tryControlMasterExec(ctx context.Context, srv *server.Server, commandStr string, stdout, stderr io.Writer) (bool, error) {
+	if !server.ControlMasterEnabled() {
+		return false, nil
+	}
+	if err := srv.RejectLegacy1PRefs(); err != nil {
+		return false, err
+	}
+
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		return false, nil
+	}
+
+	sockPath, err := server.ControlMasterSocketFor(srv.User, srv.Host, srv.Port)
+	if err != nil {
+		return false, nil
+	}
+
+	if !server.IsControlMasterActive(sshPath, srv.User, srv.Host, srv.Port) {
+		return false, nil
+	}
+
+	args := buildControlMasterExecArgs(sockPath, *srv, commandStr)
+	cmd := exec.CommandContext(ctx, sshPath, args...)
+	cmd.Stdout = stdout
+
+	var stderrBuf bytes.Buffer
+	if stderr != nil {
+		cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
+	} else {
+		cmd.Stderr = &stderrBuf
+	}
+
+	runErr := cmd.Run()
+	if runErr == nil {
+		return true, nil
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return true, nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return true, fmt.Errorf("execution on %s timed out: %w", srv.Name, ctx.Err())
+	}
+
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		exitCode := exitErr.ExitCode()
+		stderrStr := stderrBuf.String()
+		// If ssh failed to connect to the control socket before remote execution, clean up and fall back
+		if exitCode == 255 && (strings.Contains(stderrStr, "Control socket") || strings.Contains(stderrStr, "Connection refused") || strings.Contains(stderrStr, "No such file")) {
+			_ = server.CleanupControlMaster(sshPath, srv.User, srv.Host, srv.Port)
+			return false, nil
+		}
+
+		execErr := &executor.ExecutionError{
+			ExitCode: exitCode,
+			Server:   srv.Name,
+			Message:  fmt.Sprintf("command failed on %s (exit code %d)", srv.Name, exitCode),
+		}
+		return true, fmt.Errorf("command failed on %s (exit code %d): %w", srv.Name, exitCode, execErr)
+	}
+
+	return false, nil
+}
+
+func buildControlMasterExecArgs(sockPath string, srv server.Server, commandStr string) []string {
+	args := []string{
+		"-o", "BatchMode=yes",
+		"-o", "ControlMaster=no",
+		"-S", sockPath,
+	}
+	if srv.Port > 0 && srv.Port != 22 {
+		args = append(args, "-p", strconv.Itoa(srv.Port))
+	}
+	user := srv.User
+	if user == "" {
+		user = "root"
+	}
+	dest := fmt.Sprintf("%s@%s", user, srv.Host)
+	args = append(args, dest, commandStr)
+	return args
+}
+
 func init() {
 	execCmd.Flags().DurationVarP(&execTimeout, "timeout", "T", 60*time.Second, "命令执行超时（传 0 禁用超时）")
 	execCmd.Flags().StringVarP(&execFilter, "filter", "f", "", "过滤目标服务器（如 'all'、'provider=racknerd' 或 tag）")
 	execCmd.Flags().StringVarP(&execParallel, "parallel", "j", "", "服务器并发执行上限（默认 5，'unlimited' 不设上限）")
 	execCmd.Flags().BoolVar(&execIncludeSkipped, "include-skipped", false, "批量执行时包含配置了 skip_batch 的服务器")
+	execCmd.Flags().BoolVar(&execNoControlMaster, "no-control-master", false, "禁用 ControlMaster 连接复用")
 	execCmd.ValidArgsFunction = completeExecArgs
 	// Everything after the server name is the remote command, so a command may
 	// take arguments that start with '-' without an intervening '--'.

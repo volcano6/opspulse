@@ -164,3 +164,44 @@ func TestControlMasterSocketFor(t *testing.T) {
 		t.Errorf("ControlMasterSocketFor default = %q, want %q", sockDefault, wantDefault)
 	}
 }
+
+func TestIsControlMasterActive(t *testing.T) {
+	// 1. When disabled via env
+	t.Setenv("OPSPULSE_SSH_CONTROL_MASTER", "0")
+	if IsControlMasterActive("", "root", "10.0.0.1", 22) {
+		t.Error("IsControlMasterActive returned true when disabled via env")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket probing not applicable on native Windows")
+	}
+
+	t.Setenv("OPSPULSE_SSH_CONTROL_MASTER", "1")
+	setControlMasterHome(t)
+	if err := EnsureControlMasterDir(); err != nil {
+		t.Fatalf("EnsureControlMasterDir error: %v", err)
+	}
+
+	// 2. Non-existent socket
+	if IsControlMasterActive("", "alice", "10.0.0.2", 22) {
+		t.Error("IsControlMasterActive returned true for non-existent socket")
+	}
+
+	// 3. Stale file: create an ordinary file where socket should be
+	sockPath, err := ControlMasterSocketFor("alice", "10.0.0.2", 22)
+	if err != nil {
+		t.Fatalf("ControlMasterSocketFor error: %v", err)
+	}
+	if err := os.WriteFile(sockPath, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("write stale socket file error: %v", err)
+	}
+
+	// It should detect the stale file, remove it, and return false
+	if IsControlMasterActive("", "alice", "10.0.0.2", 22) {
+		t.Error("IsControlMasterActive returned true for stale file")
+	}
+	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+		t.Errorf("expected stale socket file %q to be removed, but stat returned err: %v", sockPath, err)
+	}
+}
+
