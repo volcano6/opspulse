@@ -749,6 +749,7 @@ flag 必须写在服务器名之前：服务器名之后的一切都是远程命
 | --- | --- | --- | --- |
 | `--filter` | `-f` | (空) | 过滤目标服务器（如 'all'、'provider=racknerd' 或 tag） |
 | `--include-skipped` | - | `false` | 批量执行时包含配置了 skip_batch 的服务器 |
+| `--no-control-master` | - | `false` | 禁用 ControlMaster 连接复用 |
 | `--parallel` | `-j` | (空) | 服务器并发执行上限（默认 5，'unlimited' 不设上限） |
 | `--timeout` | `-T` | `1m0s` | 命令执行超时（传 0 禁用超时） |
 
@@ -1262,9 +1263,9 @@ known_hosts 的备份内容不会被无条件信任。每台主机先展示算�
 直接打开到指定服务器的原生交互式 SSH 会话。
 自动从 servers.yaml 读取连接参数（host、port、user、key_path）。
 
-'--' 之后的参数原样进入 ssh(1) 的选项槽位（-o、-L、-v …）。该槽位必须位于目的地址
-之前，也是 ssh(1) 唯一接受选项的位置，因此远程命令无法经 '--' 传递——ssh(1) 会把
-命令词当成主机名，ops 在建立连接前就会拒绝这类参数。需要执行命令请改用 --exec。
+若在服务器名后直接提供命令（如 'ops ssh vps-1 uptime'），OpsPulse 会智能自动将其
+转发至 'ops exec' 执行并返回退出码。若要向 ssh(1) 传递原生选项（-o、-L、-v …），
+请以 '-' 开头或置于 '--' 之后。
 
 使用 --exec 时 stdout 只承载命令输出（横幅信息写 stderr），命令的退出码原样成为 ops
 的退出码。ops 不注入自己的伪终端：pty 沿用 ssh(1) 的原生规则——stdin 是终端时分配，

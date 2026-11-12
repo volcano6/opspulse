@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -35,9 +37,9 @@ var sshCmd = &cobra.Command{
 	Long: `直接打开到指定服务器的原生交互式 SSH 会话。
 自动从 servers.yaml 读取连接参数（host、port、user、key_path）。
 
-'--' 之后的参数原样进入 ssh(1) 的选项槽位（-o、-L、-v …）。该槽位必须位于目的地址
-之前，也是 ssh(1) 唯一接受选项的位置，因此远程命令无法经 '--' 传递——ssh(1) 会把
-命令词当成主机名，ops 在建立连接前就会拒绝这类参数。需要执行命令请改用 --exec。
+若在服务器名后直接提供命令（如 'ops ssh vps-1 uptime'），OpsPulse 会智能自动将其
+转发至 'ops exec' 执行并返回退出码。若要向 ssh(1) 传递原生选项（-o、-L、-v …），
+请以 '-' 开头或置于 '--' 之后。
 
 使用 --exec 时 stdout 只承载命令输出（横幅信息写 stderr），命令的退出码原样成为 ops
 的退出码。ops 不注入自己的伪终端：pty 沿用 ssh(1) 的原生规则——stdin 是终端时分配，
@@ -68,13 +70,23 @@ var sshCmd = &cobra.Command{
 		} else {
 			serverName = args[0]
 			extraArgs = args[1:]
-			// buildSSHArgs keeps these ahead of the destination, the only slot
-			// ssh(1) accepts options in. A bare word there becomes the host name,
-			// so refuse it here with the fix instead of letting ssh fail with
-			// "hostname contains invalid characters".
+
+			// Smart routing: bare words after the server name are interpreted as a remote
+			// command and automatically routed to ops exec rather than failing with an error.
 			if len(extraArgs) > 0 && !strings.HasPrefix(extraArgs[0], "-") {
-				return fmt.Errorf("unexpected argument %q: arguments after the server name are passed to ssh(1) as options, so a bare word is read as the host name; run a remote command with --exec %q instead",
-					extraArgs[0], strings.Join(extraArgs, " "))
+				if strings.TrimSpace(sshExec) != "" {
+					return fmt.Errorf("cannot combine --exec with positional command arguments: use either 'ops ssh %s --exec \"...\"' or 'ops ssh %s %s'",
+						serverName, serverName, strings.Join(extraArgs, " "))
+				}
+				srv, err := store.Get(serverName)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "--> Forwarding to ops exec: %s %s\n", serverName, strings.Join(extraArgs, " "))
+				ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+				defer cancel()
+				execInst := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
+				return executeSingleServer(ctx, execInst, srv, extraArgs, os.Stdout, os.Stderr, 0, sshNoControlMaster)
 			}
 		}
 

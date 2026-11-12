@@ -16,13 +16,12 @@ import (
 	"github.com/volcano6/opspulse/internal/shellquote"
 )
 
-func TestSSHRejectsBareArgumentsInTheSSHOptionSlot(t *testing.T) {
+func TestSSHRoutesBareArgumentsToExec(t *testing.T) {
 	setTestHome(t, t.TempDir())
 
-	// Everything after the server name is handed to ssh(1) ahead of the
-	// destination, which is the only slot ssh(1) accepts options in. A bare word
-	// there is read as the host name, so ops has to refuse it up front instead of
-	// letting ssh fail with "hostname contains invalid characters".
+	// Bare words after the server name are routed to ops exec instead of being rejected.
+	// Since "web" does not exist in the temporary store, execution stops at server lookup
+	// rather than dying with the legacy "--exec" rejection error.
 	for _, args := range [][]string{
 		{"ssh", "web", "--", "tmux", "attach"},
 		{"ssh", "web", "--", "uname", "-a"},
@@ -31,10 +30,13 @@ func TestSSHRejectsBareArgumentsInTheSSHOptionSlot(t *testing.T) {
 		rootCmd.SetArgs(args)
 		err := rootCmd.Execute()
 		if err == nil {
-			t.Fatalf("rootCmd.Execute(%v) = nil, want a rejected argument", args)
+			t.Fatalf("rootCmd.Execute(%v) = nil, want a server not found error", args)
 		}
-		if !strings.Contains(err.Error(), "--exec") {
-			t.Errorf("rootCmd.Execute(%v) error = %q, want it to point at --exec", args, err)
+		if strings.Contains(err.Error(), "run a remote command with --exec") {
+			t.Errorf("rootCmd.Execute(%v) error = %q, want smart routing instead of rejection", args, err)
+		}
+		if !strings.Contains(err.Error(), "server not found") {
+			t.Errorf("rootCmd.Execute(%v) error = %q, want server not found error", args, err)
 		}
 	}
 
@@ -885,6 +887,7 @@ func TestMatchHostPassword_DeterministicLongestMatch(t *testing.T) {
 }
 
 func TestHeadlessSSHFailsFast(t *testing.T) {
+	setTestHome(t, t.TempDir())
 	origTerminal := stdinIsTerminal
 	defer func() {
 		stdinIsTerminal = origTerminal
@@ -971,4 +974,67 @@ func TestHeadlessSSHFailsFast(t *testing.T) {
 	if !strings.Contains(err.Error(), "server not found") {
 		t.Errorf("expected server not found error, got: %v", err)
 	}
+
+	// 7. Non-TTY with bare remote command is routed to exec and permitted past headless check.
+	sshExec = ""
+	rootCmd.SetArgs([]string{"ssh", "ghost", "uptime"})
+	err = rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected server lookup error for nonexistent server")
+	}
+	if strings.Contains(err.Error(), "standard input is not a terminal") {
+		t.Errorf("expected smart routing command to bypass headless check, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "server not found") {
+		t.Errorf("expected server not found error, got: %v", err)
+	}
 }
+
+func TestSmartSSHForwarding(t *testing.T) {
+	setTestHome(t, t.TempDir())
+	origTerminal := stdinIsTerminal
+	defer func() {
+		stdinIsTerminal = origTerminal
+		sshExec = ""
+	}()
+	store := server.NewDefaultStore()
+	testServer := server.Server{
+		Name: "test-vps",
+		Host: "127.0.0.1",
+		Port: 22,
+		User: "root",
+	}
+	if err := store.Save(testServer); err != nil {
+		t.Fatalf("failed to save test server: %v", err)
+	}
+
+	// 1. Conflict between --exec and bare command arguments
+	sshExec = "uptime"
+	rootCmd.SetArgs([]string{"ssh", "test-vps", "cat", "/etc/hosts"})
+	err := rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected error when combining --exec with bare command, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot combine --exec with positional command arguments") {
+		t.Errorf("error = %q, want conflict error message", err)
+	}
+
+	// 2. Bare command triggers forwarding message on stderr
+	sshExec = ""
+	var errBuf bytes.Buffer
+	origStderr := os.Stderr
+	r, w, _ := os.Pipe()
+	os.Stderr = w
+
+	rootCmd.SetArgs([]string{"ssh", "test-vps", "uptime"})
+	_ = rootCmd.Execute()
+
+	_ = w.Close()
+	os.Stderr = origStderr
+	_, _ = io.Copy(&errBuf, r)
+
+	if !strings.Contains(errBuf.String(), "--> Forwarding to ops exec: test-vps uptime") {
+		t.Errorf("stderr = %q, want forwarding message", errBuf.String())
+	}
+}
+

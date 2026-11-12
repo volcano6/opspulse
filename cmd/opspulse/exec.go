@@ -85,55 +85,64 @@ flag 必须写在服务器名之前：服务器名之后的一切都是远程命
 			return err
 		}
 
-		// Flags are parsed only before the server name, so a '--' separator
-		// survives into the arguments; dropping it keeps 'ops exec vps-1 --
-		// df -h /' working.
-		commandArgs := args[1:]
-		explicitDash := commandArgs[0] == "--"
-		if explicitDash {
-			commandArgs = commandArgs[1:]
-			if len(commandArgs) == 0 {
-				return errors.New("command is required after '--'")
-			}
-		} else if hasExecFilterToken(commandArgs) {
-			// A --filter that survived into the command is the other form's
-			// flag, so the server name and the filter were mixed. A '--'
-			// before the command is the way to pass one through on purpose.
-			return mixedExecFormsError(serverName)
-		}
-		commandStr := strings.Join(commandArgs, " ")
-
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 
-		if execTimeout > 0 {
-			var cancelTimeout context.CancelFunc
-			ctx, cancelTimeout = context.WithTimeout(ctx, execTimeout)
-			defer cancelTimeout()
-		}
-
-		if !execNoControlMaster {
-			handled, cmErr := tryControlMasterExec(ctx, srv, commandStr, os.Stdout, os.Stderr)
-			if handled {
-				return cmErr
-			}
-		}
-
-		target := executor.NewServerTarget(*srv)
-
-		res, err := exec.Execute(ctx, target, "exec", commandStr, os.Stdout)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-			return fmt.Errorf("execution error on %s: %w", serverName, err)
-		}
-		if !res.Success {
-			return fmt.Errorf("command failed on %s (exit code %d): %v", serverName, res.ExitCode, res.Error)
-		}
-
-		return nil
+		return executeSingleServer(ctx, exec, srv, args[1:], os.Stdout, os.Stderr, execTimeout, execNoControlMaster)
 	},
+}
+
+// executeSingleServer executes a remote command on a single server.
+// If ControlMaster connection reuse is possible, it is tried first for near-zero handshake latency.
+// Otherwise it falls back to the pure Go SSH executor.
+func executeSingleServer(
+	ctx context.Context,
+	exec *executor.SSHExecutor,
+	srv *server.Server,
+	commandArgs []string,
+	stdout, stderr io.Writer,
+	timeout time.Duration,
+	noControlMaster bool,
+) error {
+	if len(commandArgs) == 0 {
+		return errors.New("command is required")
+	}
+	if commandArgs[0] == "--" {
+		commandArgs = commandArgs[1:]
+		if len(commandArgs) == 0 {
+			return errors.New("command is required after '--'")
+		}
+	} else if hasExecFilterToken(commandArgs) {
+		return mixedExecFormsError(srv.Name)
+	}
+
+	commandStr := strings.Join(commandArgs, " ")
+
+	if timeout > 0 {
+		var cancelTimeout context.CancelFunc
+		ctx, cancelTimeout = context.WithTimeout(ctx, timeout)
+		defer cancelTimeout()
+	}
+
+	if !noControlMaster {
+		handled, cmErr := tryControlMasterExec(ctx, srv, commandStr, stdout, stderr)
+		if handled {
+			return cmErr
+		}
+	}
+
+	target := executor.NewServerTarget(*srv)
+	res, err := exec.Execute(ctx, target, "exec", commandStr, stdout)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("execution error on %s: %w", srv.Name, err)
+	}
+	if !res.Success {
+		return fmt.Errorf("command failed on %s (exit code %d): %v", srv.Name, res.ExitCode, res.Error)
+	}
+	return nil
 }
 
 var serverColors = []string{
