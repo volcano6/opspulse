@@ -1,6 +1,7 @@
 package filelock
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -75,3 +76,42 @@ func TestLock_Concurrency(t *testing.T) {
 		t.Errorf("expected max concurrency 1, got %d", maxConc)
 	}
 }
+
+func TestTryLock_Sequential(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetPath := filepath.Join(tmpDir, "daemon.lock")
+
+	unlock1, err := TryLock(targetPath)
+	if err != nil {
+		t.Fatalf("first TryLock() failed: %v", err)
+	}
+	unlock1()
+
+	unlock2, err := TryLock(targetPath)
+	if err != nil {
+		t.Fatalf("second TryLock() failed: %v", err)
+	}
+	unlock2()
+}
+
+func TestTryLock_Conflict(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetPath := filepath.Join(tmpDir, "daemon.lock")
+
+	unlock1, err := TryLock(targetPath)
+	if err != nil {
+		t.Fatalf("first TryLock() failed: %v", err)
+	}
+	defer unlock1()
+
+	// Second attempt while lock is held must fail immediately with ErrAlreadyLocked
+	unlock2, err := TryLock(targetPath)
+	if err == nil {
+		unlock2()
+		t.Fatal("second TryLock() succeeded while first lock is still held")
+	}
+	if !errors.Is(err, ErrAlreadyLocked) {
+		t.Fatalf("second TryLock() error = %v, want ErrAlreadyLocked", err)
+	}
+}
+

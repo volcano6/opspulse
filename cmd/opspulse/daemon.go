@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/volcano6/opspulse/internal/asset"
 	"github.com/volcano6/opspulse/internal/backup"
+	"github.com/volcano6/opspulse/internal/config"
 	"github.com/volcano6/opspulse/internal/executor"
+	"github.com/volcano6/opspulse/internal/filelock"
 	"github.com/volcano6/opspulse/internal/notify"
 	"github.com/volcano6/opspulse/internal/scheduler"
 	"github.com/volcano6/opspulse/internal/server"
@@ -41,6 +45,16 @@ cron 表达式执行备份作业。
   ops daemon          # 运行调度器直到被中断
   ops daemon --once   # 按序执行全部定时作业一次后退出`,
 	RunE: func(_ *cobra.Command, _ []string) error {
+		lockPath := filepath.Join(config.Dir(), "daemon.lock")
+		unlock, err := filelock.TryLock(lockPath)
+		if err != nil {
+			if errors.Is(err, filelock.ErrAlreadyLocked) {
+				return fmt.Errorf("another OpsPulse daemon instance is already running (locked by %s)", lockPath)
+			}
+			return fmt.Errorf("failed to acquire daemon lock: %w", err)
+		}
+		defer unlock()
+
 		backupStore := backup.NewDefaultStore()
 		serverStore := server.NewDefaultStore()
 		notifyStore := notify.NewDefaultStore()
