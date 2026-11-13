@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -8,8 +10,7 @@ import (
 	"github.com/volcano6/opspulse/internal/backup"
 )
 
-// Removing an asset that backup jobs still list is allowed — those jobs only
-// break at their next run — but it must say so instead of staying silent.
+// Removing an asset that backup jobs still list requires --yes in non-interactive mode.
 func TestAssetRemoveWarnsAboutReferencingBackupJobs(t *testing.T) {
 	root := t.TempDir()
 	setTestHome(t, root)
@@ -21,9 +22,23 @@ func TestAssetRemoveWarnsAboutReferencingBackupJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 1. Without --yes in non-interactive mode, removal must be refused
+	assetRemoveYes = false
+	err := assetRemoveCmd.RunE(assetRemoveCmd, []string{"blogdb"})
+	if err == nil {
+		t.Fatal("expected refusal when removing referenced asset without --yes in non-interactive mode")
+	}
+	if !strings.Contains(err.Error(), "refusing to remove asset") || !strings.Contains(err.Error(), "--yes") {
+		t.Errorf("error = %q, want refusal message directing to --yes", err)
+	}
+
+	// 2. With --yes, removal proceeds while warning on stderr
+	assetRemoveYes = true
+	defer func() { assetRemoveYes = false }()
+
 	out := captureStderr(t, func() {
 		if err := assetRemoveCmd.RunE(assetRemoveCmd, []string{"blogdb"}); err != nil {
-			t.Errorf("a referencing backup job must not block asset removal: %v", err)
+			t.Errorf("referenced asset removal failed with --yes: %v", err)
 		}
 	})
 	if !strings.Contains(out, "webnightly") {
@@ -56,3 +71,55 @@ func TestAssetRemoveReportsUnreadableBackupConfig(t *testing.T) {
 		t.Error("asset entry should be gone")
 	}
 }
+
+func TestConfirmAssetRemoval(t *testing.T) {
+	jobs := []string{"webnightly"}
+
+	// 1. Referenced asset in non-interactive mode without --yes is refused
+	err := confirmAssetRemoval(nil, io.Discard, "blogdb", jobs, false, false)
+	if err == nil {
+		t.Fatal("expected refusal in non-interactive mode without --yes")
+	}
+	if !strings.Contains(err.Error(), "re-run with --yes") {
+		t.Errorf("error = %q, want --yes advice", err)
+	}
+
+	// 2. Referenced asset with --yes is accepted immediately
+	if err := confirmAssetRemoval(nil, io.Discard, "blogdb", jobs, true, false); err != nil {
+		t.Errorf("expected --yes to bypass confirmation, got: %v", err)
+	}
+
+	// 3. Referenced asset in interactive mode, declined by user
+	var declinedBuf bytes.Buffer
+	err = confirmAssetRemoval(strings.NewReader("n\n"), &declinedBuf, "blogdb", jobs, false, true)
+	if err == nil {
+		t.Fatal("declining confirmation should return error")
+	}
+	if !strings.Contains(declinedBuf.String(), "webnightly") {
+		t.Errorf("prompt = %q, want referencing job name", declinedBuf.String())
+	}
+
+	// 4. Referenced asset in interactive mode, accepted by user
+	err = confirmAssetRemoval(strings.NewReader("y\n"), io.Discard, "blogdb", jobs, false, true)
+	if err != nil {
+		t.Errorf("accepting confirmation should proceed, got: %v", err)
+	}
+
+	// 5. Unreferenced asset in interactive mode, declined
+	err = confirmAssetRemoval(strings.NewReader("n\n"), io.Discard, "standalone", nil, false, true)
+	if err == nil {
+		t.Fatal("declining unreferenced confirmation should cancel")
+	}
+
+	// 6. Unreferenced asset in interactive mode, accepted
+	err = confirmAssetRemoval(strings.NewReader("y\n"), io.Discard, "standalone", nil, false, true)
+	if err != nil {
+		t.Errorf("accepting unreferenced confirmation should proceed, got: %v", err)
+	}
+
+	// 7. Unreferenced asset in non-interactive mode without --yes is permitted directly
+	if err := confirmAssetRemoval(nil, io.Discard, "standalone", nil, false, false); err != nil {
+		t.Errorf("unreferenced asset in non-interactive mode should not be blocked: %v", err)
+	}
+}
+

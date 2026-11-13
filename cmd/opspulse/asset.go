@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/volcano6/opspulse/internal/backup"
 	"github.com/volcano6/opspulse/internal/cliutil"
 )
+
+var assetRemoveYes bool
 
 var assetCmd = &cobra.Command{
 	Use:   "asset",
@@ -160,18 +163,28 @@ var assetRemoveCmd = &cobra.Command{
 	Short:   "从配置中删除资产",
 	Long: `从 assets.yaml 中删除一条资产记录。
 
-若仍有备份作业在 assets: 里引用该资产，会打印一条警告；那个作业会在下次执行时失败，
-但这不是保留一条失效资产记录的理由。删除从不阻塞，也从不追问。
+若仍有备份作业在 assets: 里引用该资产，会先打印警告并要求确认；在非交互式环境中
+必须传入 --yes 明确确认，防止因误删导致后续备份作业失败。
 
 示例：
-  ops asset remove old-mysql`,
+  ops asset remove old-mysql          # 交互确认后删除
+  ops asset remove old-mysql --yes    # 跳过确认提示直接删除`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
 		id := args[0]
 		store := asset.NewDefaultStore()
 
+		if _, err := store.Get(id); err != nil {
+			return err
+		}
+
 		check := loadBackupRefCheck(backup.NewDefaultStore(), store)
-		warnBackupRefCheck(os.Stderr, check, check.jobsReferencingAsset(id), fmt.Sprintf("asset %q", id))
+		referencingJobs := check.jobsReferencingAsset(id)
+		warnBackupRefCheck(os.Stderr, check, referencingJobs, fmt.Sprintf("asset %q", id))
+
+		if err := confirmAssetRemoval(os.Stdin, os.Stdout, id, referencingJobs, assetRemoveYes, stdinIsInteractive()); err != nil {
+			return err
+		}
 
 		if err := store.Delete(id); err != nil {
 			return err
@@ -180,6 +193,32 @@ var assetRemoveCmd = &cobra.Command{
 		fmt.Printf("✅ Asset %q removed successfully from %s\n", id, store.FilePath())
 		return nil
 	},
+}
+
+// confirmAssetRemoval gates the removal of an asset.
+// If the asset is referenced by active backup jobs, confirmation is required.
+// In interactive mode, prompts the user; in non-interactive mode without --yes,
+// refuses to proceed to prevent silent breakage of backup jobs.
+func confirmAssetRemoval(in io.Reader, out io.Writer, assetID string, referencingJobs []string, yes, interactive bool) error {
+	if yes {
+		return nil
+	}
+	if len(referencingJobs) > 0 {
+		refuseErr := fmt.Errorf("refusing to remove asset %q referenced by %d backup job(s) (%s); re-run with --yes to confirm in a non-interactive shell",
+			assetID, len(referencingJobs), strings.Join(referencingJobs, ", "))
+		cancelErr := fmt.Errorf("removal cancelled by user")
+		prompt := fmt.Sprintf("⚠️  %d backup job(s) still reference asset %q (%s) and will fail until reconfigured.\nRemove anyway? [y/N]: ",
+			len(referencingJobs), assetID, strings.Join(referencingJobs, ", "))
+		return confirmGate(in, out, interactive, yes, prompt, refuseErr, cancelErr)
+	}
+
+	// For unreferenced assets in an interactive shell, ask for basic confirmation
+	if interactive {
+		prompt := fmt.Sprintf("Remove asset %q from configuration? [y/N]: ", assetID)
+		cancelErr := fmt.Errorf("removal cancelled by user")
+		return confirmGate(in, out, interactive, yes, prompt, nil, cancelErr)
+	}
+	return nil
 }
 
 func completeAssetIDs(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
@@ -224,6 +263,7 @@ func init() {
 
 	assetShowCmd.ValidArgsFunction = completeAssetIDs
 	assetRemoveCmd.ValidArgsFunction = completeAssetIDs
+	assetRemoveCmd.Flags().BoolVarP(&assetRemoveYes, "yes", "y", false, "跳过确认提示，直接删除资产")
 
 	assetCmd.AddCommand(assetListCmd)
 	assetCmd.AddCommand(assetAddCmd)

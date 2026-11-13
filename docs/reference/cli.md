@@ -350,15 +350,18 @@ servers.yaml 里仍然持有 'op://' 引用的服务器会在还原过程中迁�
 
 从 assets.yaml 中删除一条资产记录。
 
-若仍有备份作业在 assets: 里引用该资产，会打印一条警告；那个作业会在下次执行时失败，
-但这不是保留一条失效资产记录的理由。删除从不阻塞，也从不追问。
+若仍有备份作业在 assets: 里引用该资产，会先打印警告并要求确认；在非交互式环境中
+必须传入 --yes 明确确认，防止因误删导致后续备份作业失败。
 
 示例：
 ```
-  ops asset remove old-mysql
+  ops asset remove old-mysql          # 交互确认后删除
+  ops asset remove old-mysql --yes    # 跳过确认提示直接删除
 ```
 
-该命令没有自己的 flag。
+| flag | 简写 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--yes` | `-y` | `false` | 跳过确认提示，直接删除资产 |
 
 继承的持久 flag：`--debug`（定义于 `ops`）。
 
