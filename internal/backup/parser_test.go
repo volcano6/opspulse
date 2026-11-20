@@ -97,3 +97,107 @@ func TestBuildSnapshotsScript_DeterministicEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBytes(t *testing.T) {
+	tests := []struct {
+		input   string
+		want    int64
+		wantErr bool
+	}{
+		{"0 B", 0, false},
+		{"0", 0, false},
+		{"512 B", 512, false},
+		{"1024 B", 1024, false},
+		{"1 KiB", 1024, false},
+		{"1.5 KiB", 1536, false},
+		{"45.67 MiB", 47888466, false},
+		{"1.5 GiB", 1610612736, false},
+		{"2 TiB", 2199023255552, false},
+		{"10 KB", 10000, false},
+		{"1.2 MB", 1200000, false},
+		{"1,024.5 KiB", 1049088, false},
+		{"", 0, true},
+		{"invalid", 0, true},
+		{"10 unknownunit", 0, true},
+		{"-5 MB", 0, true},
+	}
+
+	for _, tt := range tests {
+		got, err := ParseBytes(tt.input)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("ParseBytes(%q) error = %v, wantErr = %v", tt.input, err, tt.wantErr)
+			continue
+		}
+		if !tt.wantErr && got != tt.want {
+			t.Errorf("ParseBytes(%q) = %d, want %d", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestParseRestoreSummary(t *testing.T) {
+	tests := []struct {
+		name       string
+		output     string
+		wantFiles  int64
+		wantBytes  int64
+		wantNil    bool
+	}{
+		{
+			name: "standard restic summary",
+			output: `restic restore --verbose snap-123
+restoring /var/www/index.html
+Summary: Restored 142 files/dirs (45.67 MiB) in 0:02
+Restore completed successfully.`,
+			wantFiles: 142,
+			wantBytes: 47888466,
+		},
+		{
+			name: "short restic summary lowercase without prefix",
+			output: `restoring files...
+restored 25 files (10.000 MiB) in 0:01
+done`,
+			wantFiles: 25,
+			wantBytes: 10485760,
+		},
+		{
+			name: "summary with comma formatted numbers",
+			output: `Summary: Restored 1,024 files/dirs (1.50 GiB) in 0:05`,
+			wantFiles: 1024,
+			wantBytes: 1610612736,
+		},
+		{
+			name: "zero restored",
+			output: `Summary: Restored 0 files/dirs (0 B) in 0:00`,
+			wantFiles: 0,
+			wantBytes: 0,
+		},
+		{
+			name: "no summary in output",
+			output: `starting restore...
+permission denied
+restore failed`,
+			wantNil: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ParseRestoreSummary(tt.output)
+			if tt.wantNil {
+				if got != nil {
+					t.Fatalf("expected nil summary, got %+v", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("expected non-nil summary")
+			}
+			if got.FilesRestored != tt.wantFiles {
+				t.Errorf("FilesRestored = %d, want %d", got.FilesRestored, tt.wantFiles)
+			}
+			if got.TotalBytesRestored != tt.wantBytes {
+				t.Errorf("TotalBytesRestored = %d, want %d", got.TotalBytesRestored, tt.wantBytes)
+			}
+		})
+	}
+}

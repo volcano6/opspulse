@@ -54,6 +54,30 @@ func (m *restoreAuditExecutor) Test(_ context.Context, _ executor.Target) (time.
 	return time.Millisecond, "Linux", nil
 }
 
+type restoreMetricsExecutor struct {
+	restoreOutput string
+}
+
+func (m *restoreMetricsExecutor) Execute(_ context.Context, target executor.Target, taskName, _ string, output io.Writer) (*executor.Result, error) {
+	if strings.HasPrefix(taskName, "snapshots-") {
+		_, _ = io.WriteString(output, `[{"id":"`+auditSnapshotID+`","short_id":"snap-abc1","time":"2026-09-01T10:00:00Z"}]`)
+	}
+	if strings.HasPrefix(taskName, "restore-") && m.restoreOutput != "" {
+		_, _ = io.WriteString(output, m.restoreOutput)
+	}
+	return &executor.Result{
+		ServerName: target.Name,
+		Template:   taskName,
+		Success:    true,
+		ExitCode:   0,
+		Duration:   time.Millisecond,
+	}, nil
+}
+
+func (m *restoreMetricsExecutor) Test(_ context.Context, _ executor.Target) (time.Duration, string, error) {
+	return time.Millisecond, "Linux", nil
+}
+
 // cancelingRestoreExecutor lets snapshot validation complete, then cancels the
 // operation when the actual restore starts.
 type cancelingRestoreExecutor struct {
@@ -425,6 +449,40 @@ func TestRestoreRunner_SuccessKeepsFailureStageEmpty(t *testing.T) {
 	got := f.onlyRun(t)
 	if got.Status != "success" || got.FailureStage != "" {
 		t.Errorf("history status/stage = %q/%q, want success/empty", got.Status, got.FailureStage)
+	}
+}
+
+func TestRestoreRunner_RecordsRestoredMetrics(t *testing.T) {
+	exec := &restoreMetricsExecutor{
+		restoreOutput: "restoring files...\nSummary: Restored 142 files/dirs (45.67 MiB) in 0:02\nRestore completed successfully.\n",
+	}
+	f := newRestoreAuditFixture(t, exec)
+
+	var buf bytes.Buffer
+	record, err := f.runner.Run(context.Background(), f.job, RestoreOptions{
+		SnapshotID:  auditSnapshotID,
+		StartPolicy: StartPolicyNoStart,
+	}, &buf)
+	if err != nil {
+		t.Fatalf("Run() error: %v", err)
+	}
+
+	if record.FilesRestored != 142 {
+		t.Errorf("record.FilesRestored = %d, want 142", record.FilesRestored)
+	}
+	if record.TotalBytesRestored != 47888466 {
+		t.Errorf("record.TotalBytesRestored = %d, want 47888466", record.TotalBytesRestored)
+	}
+
+	got := f.onlyRun(t)
+	if got.Status != "success" {
+		t.Errorf("got.Status = %q, want success", got.Status)
+	}
+	if got.FilesRestored != 142 {
+		t.Errorf("persisted got.FilesRestored = %d, want 142", got.FilesRestored)
+	}
+	if got.TotalBytesRestored != 47888466 {
+		t.Errorf("persisted got.TotalBytesRestored = %d, want 47888466", got.TotalBytesRestored)
 	}
 }
 

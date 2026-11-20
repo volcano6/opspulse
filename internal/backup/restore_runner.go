@@ -331,6 +331,10 @@ func (r *RestoreRunner) Run(ctx context.Context, job Job, opts RestoreOptions, c
 	}
 
 	if execErr == nil && execRes != nil && execRes.Success {
+		if summary := ParseRestoreSummary(outputBuf.String()); summary != nil {
+			runRecord.FilesRestored = summary.FilesRestored
+			runRecord.TotalBytesRestored = summary.TotalBytesRestored
+		}
 		result.setStep(RestoreStepFiles, RestoreStepSuccess,
 			fmt.Sprintf("快照 %s 已还原到 %s:%s", shortSnapshotID(snapshotID), targetServerName, targetPath), "")
 		_, _ = fmt.Fprintf(consoleOut, "✅ Restore completed successfully (Duration: %.2fs)\n", runRecord.DurationSeconds)
