@@ -85,6 +85,9 @@ var versionCmd = &cobra.Command{
 }
 
 func init() {
+	rootCmd.SetOut(logger.NewRedactingWriter(os.Stdout))
+	rootCmd.SetErr(logger.NewRedactingWriter(os.Stderr))
+
 	rootCmd.PersistentFlags().BoolVar(&debugFlag, "debug", false, "输出详细的调试日志")
 
 	rootCmd.SetUsageTemplate(usageTemplate)
@@ -148,7 +151,7 @@ func main() {
 		return
 	}
 	if err := rootCmd.Execute(); err != nil {
-		os.Exit(handleRootError(err, os.Stderr))
+		os.Exit(handleRootError(err, rootCmd.ErrOrStderr()))
 	}
 }
 

@@ -24,16 +24,23 @@ import (
 const docsCheckIgnore = "docs-check: ignore"
 
 // docsCheckSkip 列出不扫描的生成物：docs/reference/cli.md 按构造与命令树一致，扫它没有信息量。
+// docsCheckSkipPrefixes 排除 internal/ 一类本地内部规划与工作区材料（已在 .gitignore 中忽略）。
 // docsCheckSkipSuffixes 排除 review/handoff 一类本地交接材料：它们可以记录历史命令，
 // 但不是面向用户的当前 CLI 契约，不能让一份被忽略的临时文档阻断全仓测试。
 var (
 	docsCheckSkip         = map[string]bool{"docs/reference/cli.md": true}
+	docsCheckSkipPrefixes = []string{"docs/internal/"}
 	docsCheckSkipSuffixes = []string{"_handoff.md"}
 )
 
 func skipDocsFile(rel string) bool {
 	if docsCheckSkip[rel] {
 		return true
+	}
+	for _, prefix := range docsCheckSkipPrefixes {
+		if strings.HasPrefix(rel, prefix) {
+			return true
+		}
 	}
 	for _, suffix := range docsCheckSkipSuffixes {
 		if strings.HasSuffix(rel, suffix) {
