@@ -504,3 +504,60 @@ func TestBackupItemAbsent(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildBackup_DecryptsEncryptedPasswords(t *testing.T) {
+	plainPW := "DecryptedForCloudBackup!"
+	encPW, err := server.EncryptPassword(plainPW)
+	if err != nil {
+		t.Fatalf("server.EncryptPassword failed: %v", err)
+	}
+
+	servers := []server.Server{
+		{
+			Name:     "backup-box",
+			Host:     "192.168.1.50",
+			User:     "root",
+			Password: encPW,
+		},
+	}
+
+	var out bytes.Buffer
+	file, _ := buildBackup(servers, &out)
+
+	if len(file.Servers) != 1 {
+		t.Fatalf("expected 1 server, got %d", len(file.Servers))
+	}
+	if file.Servers[0].Password != plainPW {
+		t.Errorf("buildBackup did not decrypt password for 1P: got %q, want %q", file.Servers[0].Password, plainPW)
+	}
+	if server.IsEncrypted(file.Servers[0].Password) {
+		t.Errorf("backup payload must not contain 'enc:' prefix")
+	}
+
+	// Now test restore round-trip into store.Replace
+	tmpDir := t.TempDir()
+	storePath := filepath.Join(tmpDir, "servers.yaml")
+	store := server.NewStore(storePath)
+
+	payload, err := marshalInventory(file.Servers)
+	if err != nil {
+		t.Fatalf("marshalInventory failed: %v", err)
+	}
+	if err := store.Replace(payload); err != nil {
+		t.Fatalf("store.Replace failed: %v", err)
+	}
+
+	// Verify disk file is re-encrypted
+	diskData, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read servers.yaml failed: %v", err)
+	}
+	diskStr := string(diskData)
+	if !strings.Contains(diskStr, "enc:") {
+		t.Errorf("expected servers.yaml on disk to be re-encrypted with 'enc:', got:\n%s", diskStr)
+	}
+	if strings.Contains(diskStr, plainPW) {
+		t.Errorf("servers.yaml leaks plaintext password:\n%s", diskStr)
+	}
+}
+

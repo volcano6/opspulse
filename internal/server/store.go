@@ -237,10 +237,37 @@ func ParseConfig(data []byte) ([]Server, error) {
 }
 
 // Replace validates and replaces the complete inventory while preserving the
-// caller-provided YAML formatting and comments.
+// caller-provided YAML formatting and comments. Plaintext passwords are transparently
+// encrypted with DPAPI/fallback before writing to disk.
 func (s *Store) Replace(data []byte) error {
-	if _, err := parseAndValidateConfig(data); err != nil {
+	cf, err := parseAndValidateConfig(data)
+	if err != nil {
 		return err
+	}
+
+	toWrite := data
+	hasPlain := false
+	for _, srv := range cf.Servers {
+		if srv.Password != "" && !IsEncrypted(srv.Password) {
+			hasPlain = true
+			break
+		}
+	}
+	if hasPlain {
+		for i := range cf.Servers {
+			if cf.Servers[i].Password != "" && !IsEncrypted(cf.Servers[i].Password) {
+				enc, encErr := EncryptPassword(cf.Servers[i].Password)
+				if encErr != nil {
+					return fmt.Errorf("encrypt password for %q: %w", cf.Servers[i].Name, encErr)
+				}
+				cf.Servers[i].Password = enc
+			}
+		}
+		var marshalErr error
+		toWrite, marshalErr = yaml.Marshal(cf)
+		if marshalErr != nil {
+			return fmt.Errorf("marshal encrypted inventory: %w", marshalErr)
+		}
 	}
 
 	s.mu.Lock()
@@ -267,7 +294,7 @@ func (s *Store) Replace(data []byte) error {
 		_ = os.Remove(tmpPath)
 	}()
 
-	if _, err := tmpFile.Write(data); err != nil {
+	if _, err := tmpFile.Write(toWrite); err != nil {
 		return fmt.Errorf("failed to write temporary servers file: %w", err)
 	}
 	if err := tmpFile.Chmod(0o600); err != nil {
@@ -412,6 +439,18 @@ func (s *Store) read() (*ConfigFile, error) {
 			return nil, err
 		}
 	}
+
+	for i := range cf.Servers {
+		if IsEncrypted(cf.Servers[i].Password) {
+			decrypted, err := DecryptPassword(cf.Servers[i].Password)
+			if err != nil {
+				s.invalidateCache()
+				return nil, fmt.Errorf("decrypt password for server %q: %w", cf.Servers[i].Name, err)
+			}
+			cf.Servers[i].Password = decrypted
+		}
+	}
+
 	s.cache = cloneConfigFile(cf)
 	s.cacheModTime = info.ModTime()
 	s.cacheSize = info.Size()
@@ -425,7 +464,18 @@ func (s *Store) write(cf *ConfigFile) error {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
-	data, err := yaml.Marshal(cf)
+	toWrite := cloneConfigFile(cf)
+	for i := range toWrite.Servers {
+		if toWrite.Servers[i].Password != "" && !IsEncrypted(toWrite.Servers[i].Password) {
+			encrypted, err := EncryptPassword(toWrite.Servers[i].Password)
+			if err != nil {
+				return fmt.Errorf("encrypt password for server %q: %w", toWrite.Servers[i].Name, err)
+			}
+			toWrite.Servers[i].Password = encrypted
+		}
+	}
+
+	data, err := yaml.Marshal(toWrite)
 	if err != nil {
 		return fmt.Errorf("failed to marshal servers YAML: %w", err)
 	}

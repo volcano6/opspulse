@@ -228,6 +228,7 @@ func TestBuildLaunchCommand(t *testing.T) {
 }
 
 func TestBuildLaunchCommandGUIOmitsPasswordWhenKeyIsConfigured(t *testing.T) {
+	t.Setenv("OPSPULSE_WINDOWS_USER_HOME", t.TempDir())
 	srv := server.Server{
 		Name:     "web-prod",
 		Host:     "10.0.0.1",

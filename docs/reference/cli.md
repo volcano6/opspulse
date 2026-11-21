@@ -61,6 +61,7 @@
 | `ops server edit <name>` | 编辑服务器清单并在保存前校验 |
 | `ops server info <name>` | 采集服务器的系统、硬件与 Docker 状态 |
 | `ops server list` | 列出所有已配置的服务器 |
+| `ops server protect` | 使用本地透明加密（DPAPI）保护 servers.yaml 中的所有明文密码 |
 | `ops server remove <name>` | 从服务器清单中删除服务器 |
 | `ops server rename <old-name> <new-name>` | 重命名服务器并同步跳板机与备份引用 |
 | `ops server set <name>` | 增量更新已有服务器的指定字段 |
@@ -1090,6 +1091,18 @@ success / partial / failed / canceled / dry-run。
 | flag | 简写 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--filter` | `-f` | (空) | 按 Label（key=val）、Tag 或名称筛选服务器 |
+
+继承的持久 flag：`--debug`（定义于 `ops`）。
+
+### `ops server protect`
+
+扫描本地 servers.yaml 中的服务器配置，将所有明文密码
+通过本地加密（Windows DPAPI 或平台对称加解密）转换为 enc:<base64> 密文格式存盘。
+
+加密后的密文仅当前机器与当前登录用户可解密。日常执行 ops 命令透明解密，
+无需手动输入密码或授权弹窗；AI 终端直接读取 servers.yaml 只能获取无意义密文。
+
+该命令没有自己的 flag。
 
 继承的持久 flag：`--debug`（定义于 `ops`）。
 

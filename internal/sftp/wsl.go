@@ -16,6 +16,9 @@ func IsWSL() bool {
 
 // WindowsUserHome returns the WSL path to the Windows user's home directory (e.g., /mnt/c/Users/username).
 func WindowsUserHome() (string, error) {
+	if custom := os.Getenv("OPSPULSE_WINDOWS_USER_HOME"); custom != "" {
+		return custom, nil
+	}
 	return platform.WindowsUserHome()
 }
 
@@ -52,7 +55,7 @@ func BridgeKeyToWindows(linuxKeyPath string) (string, error) {
 // clients open asynchronously and may read the key long after the launching
 // process exits.
 func BridgeKeyContentToWindows(baseName string, content []byte) (string, error) {
-	winHomeWSL, err := platform.WindowsUserHome()
+	winHomeWSL, err := WindowsUserHome()
 	if err != nil {
 		return "", err
 	}

@@ -16,7 +16,14 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
+	"golang.org/x/term"
 )
+
+// stdinIsTerminal reports whether standard input is attached to an interactive terminal.
+// It is hookable for testing.
+var stdinIsTerminal = func() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
 
 // ExpandPath expands the tilde (~) prefix in a file path to the current user's home directory.
 func ExpandPath(path string) string {
@@ -75,6 +82,13 @@ func buildClientConfig(srv server.Server, timeout time.Duration, warnWriter io.W
 		password, err := resolvePassword(srv.Password, srv.Name)
 		if err != nil {
 			return nil, &AuthError{User: srv.User, Host: srv.Host, Reason: err}
+		}
+		if !stdinIsTerminal() && !srv.AllowAI {
+			return nil, &AuthError{
+				User: srv.User,
+				Host: srv.Host,
+				Reason: fmt.Errorf("server %q requires password authentication which is blocked in headless/AI sessions (set allow_ai: true in servers.yaml to permit)", srv.Name),
+			}
 		}
 		authMethods = append(authMethods, ssh.Password(password))
 	} else {

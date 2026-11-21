@@ -82,6 +82,7 @@ type Server struct {
 	User        string            `yaml:"user" json:"user"`
 	KeyPath     string            `yaml:"key_path,omitempty" json:"key_path,omitempty"`
 	Password    string            `yaml:"password,omitempty" json:"password,omitempty"`
+	AllowAI     bool              `yaml:"allow_ai,omitempty" json:"allow_ai,omitempty"`
 	JumpHost    string            `yaml:"jump_host,omitempty" json:"jump_host,omitempty"`
 	SkipBatch   bool              `yaml:"skip_batch,omitempty" json:"skip_batch,omitempty"`
 	Tags        []string          `yaml:"tags,omitempty" json:"tags,omitempty"`

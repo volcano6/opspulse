@@ -114,6 +114,18 @@ shell 本来就已经要求 `--yes`，所以引用**永远不会挡住删除**�
 Error: refusing to remove server "old-vps" without confirmation; re-run with --yes to accept this in a non-interactive shell
 ```
 
+### 凭据透明加密保护 (`ops server protect`)
+
+当 `servers.yaml` 中配置了密码认证的主机时，OpsPulse 支持使用本地透明加密（Windows DPAPI 或平台对称加解密）将所有明文密码转换为 `enc:<base64>` 密文格式存盘：
+
+```bash
+ops server protect
+```
+
+- **免打扰**：本地当前用户调用命令时自动透明解密，无需人工二次输入密码或授权弹窗；
+- **防 AI 泄露**：AI 终端或直接读取 `servers.yaml` 时只能看到单机绑定的无意义密文；
+- **1P 灾备解耦**：执行 `ops 1p backup` 时在内存中解密为真值上传云端，保证跨机灾备能力；执行 `ops 1p restore` 回写时自动以本地密钥重新加密存盘。
+
 ### 多维筛选过滤 (`ops ls` / `--filter`)
 
 支持使用极简顶级命令 `ops ls`（等价于 `ops server list`），并支持灵活的多维筛选过滤：

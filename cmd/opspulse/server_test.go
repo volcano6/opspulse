@@ -531,6 +531,7 @@ func startMockSSHServer(t *testing.T, name string) (net.Listener, server.Server)
 		Port:     port,
 		User:     "root",
 		Password: "testpassword",
+		AllowAI:  true,
 	}
 
 	go func() {
@@ -676,5 +677,60 @@ func TestServerTestCmd_NonInteractive_FailClosed(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "host key not recorded") {
 		t.Errorf("expected host key not recorded error, got: %v", err)
+	}
+}
+
+func TestServerProtectCmd(t *testing.T) {
+	tempHome := t.TempDir()
+	setTestHome(t, tempHome)
+
+	store := server.NewDefaultStore()
+	configDir := filepath.Dir(store.FilePath())
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Manually write legacy plaintext servers.yaml to disk
+	legacyPlain := "MySuperSecretPassword789!"
+	legacyYAML := `servers:
+  - name: legacy-box
+    host: 192.168.1.100
+    user: admin
+    password: ` + legacyPlain + `
+`
+	if err := os.WriteFile(store.FilePath(), []byte(legacyYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Run ops server protect
+	cmd := serverProtectCmd
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+
+	if err := cmd.RunE(cmd, nil); err != nil {
+		t.Fatalf("serverProtectCmd failed: %v", err)
+	}
+
+	// 3. Verify disk file is encrypted
+	diskBytes, err := os.ReadFile(store.FilePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskContent := string(diskBytes)
+	if !strings.Contains(diskContent, "enc:") {
+		t.Fatalf("expected servers.yaml to contain 'enc:', got:\n%s", diskContent)
+	}
+	if strings.Contains(diskContent, legacyPlain) {
+		t.Fatalf("servers.yaml leaks plaintext password:\n%s", diskContent)
+	}
+
+	// 4. Verify store.Get transparently decrypts
+	got, err := store.Get("legacy-box")
+	if err != nil {
+		t.Fatalf("store.Get failed: %v", err)
+	}
+	if got.Password != legacyPlain {
+		t.Errorf("got decrypted password %q, want %q", got.Password, legacyPlain)
 	}
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -741,3 +742,79 @@ func TestServer_SkipBatchAndMatchBatchFilter(t *testing.T) {
 		t.Error("MatchBatchFilter('all', true) should be true for normal server")
 	}
 }
+
+func TestStore_TransparentPasswordEncryption(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "servers.yaml")
+	store := NewStore(path)
+
+	plainPW := "SuperSecretPassword123!"
+	srv := Server{
+		Name:     "dpapi-box",
+		Host:     "10.0.0.1",
+		User:     "admin",
+		Password: plainPW,
+		AllowAI:  true,
+	}
+
+	// 1. Save should encrypt password on disk
+	if err := store.Save(srv); err != nil {
+		t.Fatalf("store.Save() failed: %v", err)
+	}
+
+	diskBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read disk file: %v", err)
+	}
+	diskContent := string(diskBytes)
+	if !strings.Contains(diskContent, "enc:") {
+		t.Fatalf("disk file does not contain 'enc:' prefix: %s", diskContent)
+	}
+	if strings.Contains(diskContent, plainPW) {
+		t.Fatalf("disk file leaks plaintext password: %s", diskContent)
+	}
+
+	// 2. Read should transparently decrypt password
+	got, err := store.Get("dpapi-box")
+	if err != nil {
+		t.Fatalf("store.Get() failed: %v", err)
+	}
+	if got.Password != plainPW {
+		t.Errorf("got decrypted password %q, want %q", got.Password, plainPW)
+	}
+	if !got.AllowAI {
+		t.Errorf("got AllowAI = false, want true")
+	}
+
+	// 3. Replace should also transparently encrypt plaintext passwords
+	replaceYAML := `servers:
+  - name: replaced-box
+    host: 10.0.0.2
+    user: root
+    password: AnotherPlainPassword456!
+`
+	if err := store.Replace([]byte(replaceYAML)); err != nil {
+		t.Fatalf("store.Replace() failed: %v", err)
+	}
+
+	diskBytes2, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read disk file after Replace: %v", err)
+	}
+	diskContent2 := string(diskBytes2)
+	if !strings.Contains(diskContent2, "enc:") {
+		t.Fatalf("disk file after Replace does not contain 'enc:': %s", diskContent2)
+	}
+	if strings.Contains(diskContent2, "AnotherPlainPassword456!") {
+		t.Fatalf("disk file after Replace leaks plaintext password: %s", diskContent2)
+	}
+
+	got2, err := store.Get("replaced-box")
+	if err != nil {
+		t.Fatalf("store.Get('replaced-box') failed: %v", err)
+	}
+	if got2.Password != "AnotherPlainPassword456!" {
+		t.Errorf("got decrypted password %q, want 'AnotherPlainPassword456!'", got2.Password)
+	}
+}
+

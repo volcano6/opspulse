@@ -117,6 +117,7 @@ func startMockSSHServer(t *testing.T, isJumpHost bool, forwardToAddr string) (ne
 		Port:     port,
 		User:     "testuser",
 		Password: "testpassword",
+		AllowAI:  true,
 	}
 
 	go func() {

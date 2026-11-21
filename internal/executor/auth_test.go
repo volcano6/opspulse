@@ -44,6 +44,10 @@ func TestExpandPath(t *testing.T) {
 }
 
 func TestBuildClientConfig_Password(t *testing.T) {
+	origTerm := stdinIsTerminal
+	defer func() { stdinIsTerminal = origTerm }()
+	stdinIsTerminal = func() bool { return true }
+
 	srv := server.Server{
 		Name:     "vps-01",
 		Host:     "192.168.1.1",
@@ -61,6 +65,50 @@ func TestBuildClientConfig_Password(t *testing.T) {
 	}
 	if len(cfg.Auth) != 1 {
 		t.Errorf("expected 1 auth method, got %d", len(cfg.Auth))
+	}
+}
+
+func TestBuildClientConfig_HeadlessGatekeeper(t *testing.T) {
+	origTerm := stdinIsTerminal
+	defer func() { stdinIsTerminal = origTerm }()
+
+	pwServer := server.Server{
+		Name:     "pw-box",
+		Host:     "192.168.1.1",
+		User:     "root",
+		Password: "secret-password",
+	}
+
+	// 1. Headless without AllowAI -> BLOCKED
+	stdinIsTerminal = func() bool { return false }
+	pwServer.AllowAI = false
+	_, err := BuildClientConfig(pwServer, 5*time.Second)
+	if err == nil {
+		t.Fatal("expected error in headless session without allow_ai, got nil")
+	}
+	if !strings.Contains(err.Error(), "blocked in headless/AI sessions") {
+		t.Errorf("expected Gatekeeper message, got: %v", err)
+	}
+
+	// 2. Headless with AllowAI = true -> PERMITTED
+	pwServer.AllowAI = true
+	cfg, err := BuildClientConfig(pwServer, 5*time.Second)
+	if err != nil {
+		t.Fatalf("expected success when allow_ai=true, got error: %v", err)
+	}
+	if len(cfg.Auth) != 1 {
+		t.Errorf("expected 1 auth method, got %d", len(cfg.Auth))
+	}
+
+	// 3. Interactive terminal with AllowAI = false -> PERMITTED
+	stdinIsTerminal = func() bool { return true }
+	pwServer.AllowAI = false
+	cfg2, err := BuildClientConfig(pwServer, 5*time.Second)
+	if err != nil {
+		t.Fatalf("expected success in interactive terminal, got error: %v", err)
+	}
+	if len(cfg2.Auth) != 1 {
+		t.Errorf("expected 1 auth method, got %d", len(cfg2.Auth))
 	}
 }
 

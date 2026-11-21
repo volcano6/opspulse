@@ -515,6 +515,47 @@ func formatTagsAndLabels(s server.Server) string {
 	return strings.Join(parts, " ")
 }
 
+var serverProtectCmd = &cobra.Command{
+	Use:   "protect",
+	Short: "使用本地透明加密（DPAPI）保护 servers.yaml 中的所有明文密码",
+	Long: `扫描本地 servers.yaml 中的服务器配置，将所有明文密码
+通过本地加密（Windows DPAPI 或平台对称加解密）转换为 enc:<base64> 密文格式存盘。
+
+加密后的密文仅当前机器与当前登录用户可解密。日常执行 ops 命令透明解密，
+无需手动输入密码或授权弹窗；AI 终端直接读取 servers.yaml 只能获取无意义密文。`,
+	Args: cobra.NoArgs,
+	RunE: func(_ *cobra.Command, _ []string) error {
+		store := server.NewDefaultStore()
+		servers, err := store.List()
+		if err != nil {
+			return fmt.Errorf("failed to read servers: %w", err)
+		}
+
+		if len(servers) == 0 {
+			fmt.Println("No servers configured in servers.yaml.")
+			return nil
+		}
+
+		protectedCount := 0
+		for _, s := range servers {
+			if s.Password != "" {
+				if err := store.Save(s); err != nil {
+					return fmt.Errorf("failed to protect server %q: %w", s.Name, err)
+				}
+				protectedCount++
+			}
+		}
+
+		if protectedCount == 0 {
+			fmt.Println("All configured servers have no password or are already protected.")
+			return nil
+		}
+
+		fmt.Printf("🔒 Successfully protected %d server(s) in servers.yaml with local transparent encryption.\n", protectedCount)
+		return nil
+	},
+}
+
 func init() {
 	serverRemoveCmd.Flags().BoolVar(&removeKeepKey, "keep-key", false, "不删除磁盘上由 OpsPulse 托管的私钥文件")
 	serverRemoveCmd.Flags().BoolVarP(&removeYes, "yes", "y", false, "跳过删除确认提示")
@@ -531,6 +572,7 @@ func init() {
 	serverCmd.AddCommand(serverTestCmd)
 	serverCmd.AddCommand(serverRemoveCmd)
 	serverCmd.AddCommand(serverRenameCmd)
+	serverCmd.AddCommand(serverProtectCmd)
 
 	lsCmd.Flags().StringVarP(&listFilter, "filter", "f", "", "按 Label（key=value）、Tag 或名称筛选服务器")
 

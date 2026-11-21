@@ -201,9 +201,18 @@ func readLocalKeys(servers []server.Server, out io.Writer) (keys map[string]stri
 // unreadable ones in before it is written.
 func buildBackup(servers []server.Server, out io.Writer) (server.BackupFile, []string) {
 	keys, unreadable := readLocalKeys(servers, out)
+	cleanServers := make([]server.Server, len(servers))
+	for i, s := range servers {
+		cleanServers[i] = s
+		if server.IsEncrypted(s.Password) {
+			if decrypted, err := server.DecryptPassword(s.Password); err == nil {
+				cleanServers[i].Password = decrypted
+			}
+		}
+	}
 	return server.BackupFile{
 		Machine: machineName(),
-		Servers: servers,
+		Servers: cleanServers,
 		Keys:    keys,
 	}, unreadable
 }
