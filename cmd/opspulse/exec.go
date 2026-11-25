@@ -140,6 +140,14 @@ func executeSingleServer(
 		return fmt.Errorf("execution error on %s: %w", srv.Name, err)
 	}
 	if !res.Success {
+		if res.ExitCode > 0 {
+			execErr := &executor.ExecutionError{
+				ExitCode: res.ExitCode,
+				Server:   srv.Name,
+				Message:  fmt.Sprintf("command failed on %s (exit code %d): %v", srv.Name, res.ExitCode, res.Error),
+			}
+			return fmt.Errorf("command failed on %s (exit code %d): %w", srv.Name, res.ExitCode, execErr)
+		}
 		return fmt.Errorf("command failed on %s (exit code %d): %v", srv.Name, res.ExitCode, res.Error)
 	}
 	return nil

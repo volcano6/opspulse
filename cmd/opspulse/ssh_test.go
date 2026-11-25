@@ -2,18 +2,24 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/volcano6/opspulse/internal/server"
 	"github.com/volcano6/opspulse/internal/shellquote"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestSSHRoutesBareArgumentsToExec(t *testing.T) {
@@ -1021,20 +1027,225 @@ func TestSmartSSHForwarding(t *testing.T) {
 
 	// 2. Bare command triggers forwarding message on stderr
 	sshExec = ""
-	var errBuf bytes.Buffer
-	origStderr := os.Stderr
-	r, w, _ := os.Pipe()
-	os.Stderr = w
+	var outBuf, errBuf bytes.Buffer
+	origOut := rootCmd.OutOrStdout()
+	origErr := rootCmd.ErrOrStderr()
+	rootCmd.SetOut(&outBuf)
+	rootCmd.SetErr(&errBuf)
+	defer func() {
+		rootCmd.SetOut(origOut)
+		rootCmd.SetErr(origErr)
+	}()
 
 	rootCmd.SetArgs([]string{"ssh", "test-vps", "uptime"})
 	_ = rootCmd.Execute()
 
-	_ = w.Close()
-	os.Stderr = origStderr
-	_, _ = io.Copy(&errBuf, r)
-
 	if !strings.Contains(errBuf.String(), "--> Forwarding to ops exec: test-vps uptime") {
 		t.Errorf("stderr = %q, want forwarding message", errBuf.String())
 	}
+}
+
+func startSmartRoutingMockSSHServer(t *testing.T, homeDir, name string) (net.Listener, server.Server) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serverConfig := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, _ []byte) (*ssh.Permissions, error) {
+			return nil, nil
+		},
+	}
+	serverConfig.AddHostKey(signer)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host, portStr, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	sshDir := filepath.Join(homeDir, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	khLine := knownhosts.Line([]string{net.JoinHostPort(host, portStr)}, signer.PublicKey()) + "\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "known_hosts"), []byte(khLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := server.Server{
+		Name:     name,
+		Host:     host,
+		Port:     port,
+		User:     "root",
+		Password: "testpassword",
+		AllowAI:  true,
+	}
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				sshConn, chans, reqs, err := ssh.NewServerConn(c, serverConfig)
+				if err != nil {
+					_ = c.Close()
+					return
+				}
+				defer func() { _ = sshConn.Close() }()
+				go ssh.DiscardRequests(reqs)
+				for newChannel := range chans {
+					if newChannel.ChannelType() != "session" {
+						_ = newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+						continue
+					}
+					channel, requests, err := newChannel.Accept()
+					if err != nil {
+						continue
+					}
+					go func(in <-chan *ssh.Request, ch ssh.Channel) {
+						defer func() { _ = ch.Close() }()
+						for req := range in {
+							if req.Type != "exec" {
+								_ = req.Reply(false, nil)
+								continue
+							}
+							_ = req.Reply(true, nil)
+							scriptBytes, _ := io.ReadAll(ch)
+							script := string(scriptBytes)
+
+							if strings.Contains(script, "exit 2") {
+								_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 2})
+								return
+							}
+							_, _ = fmt.Fprintf(ch, "MOCK_OUT:%s", script)
+							_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+							return
+						}
+					}(requests, channel)
+				}
+			}(conn)
+		}
+	}()
+
+	return listener, srv
+}
+
+func TestSSH_SmartRouting(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	t.Setenv("OPSPULSE_SSH_CONTROL_MASTER", "0")
+
+	origTerminal := stdinIsTerminal
+	origOut := rootCmd.OutOrStdout()
+	origErr := rootCmd.ErrOrStderr()
+	defer func() {
+		stdinIsTerminal = origTerminal
+		rootCmd.SetOut(origOut)
+		rootCmd.SetErr(origErr)
+		sshExec = ""
+		sshNoTitle = false
+		sshNoControlMaster = false
+		sshReconnect = false
+	}()
+
+	listener, srv := startSmartRoutingMockSSHServer(t, home, "route-box")
+	defer func() { _ = listener.Close() }()
+
+	store := server.NewDefaultStore()
+	if err := store.Save(srv); err != nil {
+		t.Fatalf("store.Save() failed: %v", err)
+	}
+
+	t.Run("headless with no args fails immediately", func(t *testing.T) {
+		stdinIsTerminal = func() bool { return false }
+		var outBuf, errBuf bytes.Buffer
+		rootCmd.SetOut(&outBuf)
+		rootCmd.SetErr(&errBuf)
+		rootCmd.SetArgs([]string{"ssh"})
+		err := rootCmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "interactive server selection requires a terminal") {
+			t.Fatalf("got err = %v, want terminal required error", err)
+		}
+	})
+
+	t.Run("headless with server name only fails closed", func(t *testing.T) {
+		stdinIsTerminal = func() bool { return false }
+		var outBuf, errBuf bytes.Buffer
+		rootCmd.SetOut(&outBuf)
+		rootCmd.SetErr(&errBuf)
+		rootCmd.SetArgs([]string{"ssh", "route-box"})
+		err := rootCmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "standard input is not a terminal") {
+			t.Fatalf("got err = %v, want headless guard error", err)
+		}
+	})
+
+	t.Run("remote command with flags like df -h and ls -la passes through without cobra error", func(t *testing.T) {
+		stdinIsTerminal = func() bool { return false }
+		var outBuf, errBuf bytes.Buffer
+		rootCmd.SetOut(&outBuf)
+		rootCmd.SetErr(&errBuf)
+		rootCmd.SetArgs([]string{"ssh", "route-box", "df", "-h", "/"})
+		if err := rootCmd.Execute(); err != nil {
+			t.Fatalf("ops ssh route-box df -h / failed: %v", err)
+		}
+
+		stdoutStr := outBuf.String()
+		stderrStr := errBuf.String()
+		if strings.Contains(stdoutStr, "Forwarding to ops exec") {
+			t.Errorf("stdout leaked forwarding banner: %q", stdoutStr)
+		}
+		if !strings.Contains(stderrStr, "--> Forwarding to ops exec: route-box df -h /") {
+			t.Errorf("stderr missing forwarding banner: %q", stderrStr)
+		}
+		if !strings.Contains(stdoutStr, "export DEBIAN_FRONTEND=noninteractive") {
+			t.Errorf("remote script missing DEBIAN_FRONTEND=noninteractive: %q", stdoutStr)
+		}
+		if !strings.Contains(stdoutStr, "df -h /") {
+			t.Errorf("remote script missing command 'df -h /': %q", stdoutStr)
+		}
+	})
+
+	t.Run("remote non-zero exit code is propagated verbatim", func(t *testing.T) {
+		stdinIsTerminal = func() bool { return false }
+		var outBuf, errBuf bytes.Buffer
+		rootCmd.SetOut(&outBuf)
+		rootCmd.SetErr(&errBuf)
+		rootCmd.SetArgs([]string{"ssh", "route-box", "exit", "2"})
+		err := rootCmd.Execute()
+		if err == nil {
+			t.Fatal("expected non-zero error for remote exit 2")
+		}
+		if got := commandExitCode(err); got != 2 {
+			t.Errorf("commandExitCode(err) = %d, want 2 (err=%v)", got, err)
+		}
+	})
+
+	t.Run("leading ops flags after server name remain compatible", func(t *testing.T) {
+		stdinIsTerminal = func() bool { return false }
+		var outBuf, errBuf bytes.Buffer
+		rootCmd.SetOut(&outBuf)
+		rootCmd.SetErr(&errBuf)
+		rootCmd.SetArgs([]string{"ssh", "route-box", "--no-cm", "ls", "-la"})
+		if err := rootCmd.Execute(); err != nil {
+			t.Fatalf("ops ssh route-box --no-cm ls -la failed: %v", err)
+		}
+		if !strings.Contains(outBuf.String(), "ls -la") {
+			t.Errorf("remote script missing 'ls -la': %q", outBuf.String())
+		}
+		if strings.Contains(outBuf.String(), "--no-cm") {
+			t.Errorf("--no-cm leaked into remote command: %q", outBuf.String())
+		}
+	})
 }
 

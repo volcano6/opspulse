@@ -48,33 +48,45 @@ var sshCmd = &cobra.Command{
 
 未提供服务器名时，会弹出交互式菜单供选择要连接的服务器。`,
 	Args: cobra.ArbitraryArgs,
-	RunE: func(_ *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
+		out := cmd.OutOrStdout()
+		errOut := cmd.ErrOrStderr()
+
 		var serverName string
 		var extraArgs []string
+		opts := sshRunOptions{
+			execCmd:         sshExec,
+			noTitle:         sshNoTitle,
+			noControlMaster: sshNoControlMaster,
+			reconnect:       sshReconnect,
+		}
 
 		store := server.NewDefaultStore()
 
 		if len(args) == 0 {
 			if !stdinIsTerminal() {
-				return errors.New("interactive server selection requires a terminal; specify the server name explicitly (e.g. 'ops ssh <server> --exec \"<cmd>\"')")
+				return errors.New("interactive server selection requires a terminal; specify the server name explicitly (e.g. 'ops ssh <server> <cmd>')")
 			}
 			servers, err := store.List()
 			if err != nil {
 				return err
 			}
-			selected, err := selectServerInteractively(os.Stdin, os.Stdout, servers)
+			selected, err := selectServerInteractively(os.Stdin, out, servers)
 			if err != nil {
 				return err
 			}
 			serverName = selected.Name
 		} else {
-			serverName = args[0]
-			extraArgs = args[1:]
+			var err error
+			serverName, opts, extraArgs, err = parseSSHCommandArgs(args, cmd.ArgsLenAtDash(), opts)
+			if err != nil {
+				return err
+			}
 
 			// Smart routing: bare words after the server name are interpreted as a remote
 			// command and automatically routed to ops exec rather than failing with an error.
 			if len(extraArgs) > 0 && !strings.HasPrefix(extraArgs[0], "-") {
-				if strings.TrimSpace(sshExec) != "" {
+				if strings.TrimSpace(opts.execCmd) != "" {
 					return fmt.Errorf("cannot combine --exec with positional command arguments: use either 'ops ssh %s --exec \"...\"' or 'ops ssh %s %s'",
 						serverName, serverName, strings.Join(extraArgs, " "))
 				}
@@ -82,16 +94,17 @@ var sshCmd = &cobra.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(os.Stderr, "--> Forwarding to ops exec: %s %s\n", serverName, strings.Join(extraArgs, " "))
+				rawCmd := strings.Join(extraArgs, " ")
+				fmt.Fprintf(errOut, "--> Forwarding to ops exec: %s %s\n", serverName, rawCmd)
 				ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 				defer cancel()
-				execInst := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
-				return executeSingleServer(ctx, execInst, srv, extraArgs, os.Stdout, os.Stderr, 0, sshNoControlMaster)
+				execInst := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(errOut)
+				return executeSingleServer(ctx, execInst, srv, []string{wrapNonInteractiveCommand(rawCmd)}, out, errOut, 0, opts.noControlMaster)
 			}
 		}
 
 		// Fail-closed guard against headless invocation hanging waiting for stdin (V050-04).
-		if !stdinIsTerminal() && strings.TrimSpace(sshExec) == "" && len(extraArgs) == 0 {
+		if !stdinIsTerminal() && strings.TrimSpace(opts.execCmd) == "" && len(extraArgs) == 0 {
 			return fmt.Errorf("standard input is not a terminal; cannot start an interactive SSH session.\n  - To run a remote command, pass --exec (e.g. 'ops ssh %s --exec \"<cmd>\"') or use 'ops exec %s <cmd>'\n  - To establish port forwarding or pass ssh options, use '--' (e.g. 'ops ssh %s -- -N -L ...')",
 				serverName, serverName, serverName)
 		}
@@ -106,8 +119,10 @@ var sshCmd = &cobra.Command{
 			return fmt.Errorf("system 'ssh' client not found in PATH: %w", err)
 		}
 
-		prepareControlMaster()
-		preflightControlMaster(sshPath, *srv, sshReconnect)
+		if !opts.noControlMaster {
+			prepareControlMaster()
+			preflightControlMaster(sshPath, *srv, opts.reconnect)
+		}
 
 		// This path drives the system ssh(1) binary and never reaches
 		// executor.BuildClientConfig, so the op:// guard has to be applied here.
@@ -124,7 +139,11 @@ var sshCmd = &cobra.Command{
 			}
 		}
 
-		sshArgs, err := buildSSHArgs(sshPath, *srv, extraArgs, sshExec, store)
+		remoteCmd := opts.execCmd
+		if strings.TrimSpace(remoteCmd) != "" {
+			remoteCmd = wrapNonInteractiveCommand(remoteCmd)
+		}
+		sshArgs, err := buildSSHArgsWithCM(sshPath, *srv, extraArgs, remoteCmd, store, opts.noControlMaster)
 		if err != nil {
 			return err
 		}
@@ -135,19 +154,19 @@ var sshCmd = &cobra.Command{
 		// pseudo-terminal is deliberately left to ssh(1), which allocates one
 		// whenever stdin is a terminal ("-- -T" forces it off), keeping tmux and
 		// interactive sudo usable through --exec.
-		execMode := sshExec != ""
+		execMode := opts.execCmd != ""
 
 		banner := fmt.Sprintf("--> Connecting to %s (%s)...\n", srv.Name, srv.Address())
 		if srv.JumpHost != "" {
 			banner = fmt.Sprintf("--> Connecting to %s (%s) via jump host %s...\n", srv.Name, srv.Address(), srv.JumpHost)
 		}
 		if execMode {
-			fmt.Fprint(os.Stderr, banner)
+			fmt.Fprint(errOut, banner)
 		} else {
-			fmt.Print(banner)
+			fmt.Fprint(out, banner)
 		}
 
-		interactive := !execMode && len(extraArgs) == 0 && !sshNoTitle
+		interactive := !execMode && len(extraArgs) == 0 && !opts.noTitle
 		shouldFilter := interactive && stdinIsTerminal()
 		if interactive {
 			setTerminalTitle(srv.Name)
@@ -274,15 +293,81 @@ func preflightControlMaster(sshPath string, srv server.Server, reconnect bool) {
 	_ = server.IsControlMasterActive(sshPath, srv.User, srv.Host, srv.Port)
 }
 
+type sshRunOptions struct {
+	execCmd         string
+	noTitle         bool
+	noControlMaster bool
+	reconnect       bool
+}
+
+// parseSSHCommandArgs splits serverName, leading ops ssh flags placed after serverName
+// (when no '--' separator precedes them), and the remaining command or ssh(1) args.
+// Using SetInterspersed(false) keeps remote flags like 'ls -la' or 'df -h' untouched.
+func parseSSHCommandArgs(args []string, dashAt int, base sshRunOptions) (serverName string, opts sshRunOptions, rest []string, err error) {
+	serverName = args[0]
+	opts = base
+	extra := args[1:]
+
+	if dashAt == -1 || dashAt > 1 {
+		limit := len(extra)
+		if dashAt > 1 {
+			limit = dashAt - 1
+		}
+		i := 0
+		for i < limit {
+			arg := extra[i]
+			switch {
+			case arg == "--exec":
+				if i+1 >= limit {
+					return "", opts, nil, errors.New("flag needs an argument: --exec")
+				}
+				opts.execCmd = extra[i+1]
+				i += 2
+			case strings.HasPrefix(arg, "--exec="):
+				opts.execCmd = strings.TrimPrefix(arg, "--exec=")
+				i++
+			case arg == "--no-title":
+				opts.noTitle = true
+				i++
+			case arg == "--no-cm":
+				opts.noControlMaster = true
+				i++
+			case arg == "--reconnect":
+				opts.reconnect = true
+				i++
+			default:
+				return serverName, opts, extra[i:], nil
+			}
+		}
+		return serverName, opts, extra[i:], nil
+	}
+
+	return serverName, opts, extra, nil
+}
+
+// wrapNonInteractiveCommand injects DEBIAN_FRONTEND=noninteractive before remote execution
+// so non-interactive routing (including apt operations) never blocks waiting for prompts.
+func wrapNonInteractiveCommand(commandStr string) string {
+	trimmed := strings.TrimSpace(commandStr)
+	if trimmed == "" {
+		return commandStr
+	}
+	return "export DEBIAN_FRONTEND=noninteractive\n" + commandStr
+}
+
 // buildSSHArgs builds the argv for the system ssh client.
 //
 // remoteCmd, when non-empty, is the command ssh(1) runs on the far side.
 func buildSSHArgs(binary string, srv server.Server, extraArgs []string, remoteCmd string, store *server.Store) ([]string, error) {
+	return buildSSHArgsWithCM(binary, srv, extraArgs, remoteCmd, store, sshNoControlMaster)
+}
+
+func buildSSHArgsWithCM(binary string, srv server.Server, extraArgs []string, remoteCmd string, store *server.Store, noControlMaster bool) ([]string, error) {
 	args := []string{binary}
 
 	// Session reuse comes first so a user-supplied '-o ControlMaster=...' in
 	// extraArgs still wins: later options override earlier ones in ssh(1).
-	if !sshNoControlMaster {
+	if !noControlMaster {
 		args = append(args, server.ControlMasterArgs()...)
 	}
 
@@ -766,6 +851,7 @@ func init() {
 	sshCmd.Flags().StringVar(&sshExec, "exec", "", "以非交互方式在服务器上执行一条命令，并以该命令的退出码退出")
 	sshCmd.Flags().BoolVar(&sshNoControlMaster, "no-cm", false, "本次连接禁用 SSH 连接复用 (ControlMaster)")
 	sshCmd.Flags().BoolVar(&sshReconnect, "reconnect", false, "清理现有复用连接并强制重新建立新连接")
+	sshCmd.Flags().SetInterspersed(false)
 	sshCmd.ValidArgsFunction = completeServerNames
 	rootCmd.AddCommand(sshCmd)
 }
