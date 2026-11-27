@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/volcano6/opspulse/internal/server"
@@ -17,6 +20,19 @@ import (
 // ErrInvalidTarget is returned when a target does not match the executor's requirements.
 var ErrInvalidTarget = errors.New("invalid target for executor")
 
+var (
+	inFlightMasterDials sync.Map
+
+	lookPathSSH             = func() (string, error) { return exec.LookPath("ssh") }
+	controlMasterEnabled    = server.ControlMasterEnabled
+	ensureControlMasterDir  = server.EnsureControlMasterDir
+	controlMasterSocketFor  = server.ControlMasterSocketFor
+	isControlMasterActive   = server.IsControlMasterActive
+	cleanupControlMaster    = server.CleanupControlMaster
+	runControlMasterCommand = defaultRunControlMasterCommand
+	startControlMasterAsync = defaultStartControlMasterAsync
+)
+
 // SSHExecutor handles executing scripts and commands over SSH.
 type SSHExecutor struct {
 	ConnectTimeout        time.Duration
@@ -24,6 +40,8 @@ type SSHExecutor struct {
 	ServerResolver        func(name string) (*server.Server, error)
 	WarnWriter            io.Writer
 	UnknownHostKeyHandler UnknownHostKeyHandler
+	DisableControlMaster  bool
+	SkipControlMasterExec bool
 }
 
 // NewSSHExecutor creates a new SSHExecutor with sensible default timeouts.
@@ -32,6 +50,12 @@ func NewSSHExecutor() *SSHExecutor {
 		ConnectTimeout: 15 * time.Second,
 		ExecuteTimeout: 0,
 	}
+}
+
+// WithDisableControlMaster configures whether SSH ControlMaster reuse and warm-up are disabled.
+func (e *SSHExecutor) WithDisableControlMaster(disable bool) *SSHExecutor {
+	e.DisableControlMaster = disable
+	return e
 }
 
 // WithServerResolver sets the server resolver callback and returns the executor.
@@ -257,6 +281,14 @@ func (e *SSHExecutor) Execute(ctx context.Context, target Target, taskName strin
 		return res, res.Error
 	}
 	srv := *target.Server
+	scriptContent = normalizeScriptLineEndings(scriptContent)
+
+	if !e.DisableControlMaster && !e.SkipControlMasterExec {
+		handled, cmRes, cmErr := e.executeViaControlMaster(ctx, srv, taskName, scriptContent, outputWriter, startTime)
+		if handled {
+			return cmRes, cmErr
+		}
+	}
 
 	var safeWarnWriter io.Writer
 	if e.WarnWriter != nil {
@@ -272,6 +304,10 @@ func (e *SSHExecutor) Execute(ctx context.Context, target Target, taskName strin
 		return res, err
 	}
 	defer cleanup()
+
+	if !e.DisableControlMaster && controlMasterEnabled() {
+		e.TriggerControlMasterAsync(target)
+	}
 
 	session, err := client.NewSession()
 	if err != nil {
@@ -294,9 +330,6 @@ func (e *SSHExecutor) Execute(ctx context.Context, target Target, taskName strin
 		session.Stderr = &remoteStderr
 	}
 
-	// Normalize script line endings to standard LF before executing remotely
-	scriptContent = normalizeScriptLineEndings(scriptContent)
-
 	execCmd, stdin := remoteShellCommand(scriptContent)
 	session.Stdin = stdin
 
@@ -314,26 +347,10 @@ func (e *SSHExecutor) Execute(ctx context.Context, target Target, taskName strin
 		res.Error = ctx.Err()
 		return res, ctx.Err()
 	case runErr := <-execErrChan:
-		res.finish(startTime)
-
 		if runErr != nil {
 			var exitErr *ssh.ExitError
 			if errors.As(runErr, &exitErr) {
-				res.ExitCode = exitErr.ExitStatus()
-				if res.ExitCode == remoteBashUnavailableExitCode && strings.Contains(remoteStderr.String(), remoteBashUnavailableMarker) {
-					bashErr := &BashUnavailableError{Target: srv.Name}
-					res.Error = bashErr
-					res.finish(startTime)
-					return res, bashErr
-				}
-				execError := &ExecutionError{
-					ExitCode: res.ExitCode,
-					Server:   srv.Name,
-					Message:  fmt.Sprintf("script '%s' exited with code %d", taskName, res.ExitCode),
-				}
-				res.Error = execError
-				res.finish(startTime)
-				return res, execError
+				return classifyExecutionExit(res, srv.Name, taskName, exitErr.ExitStatus(), remoteStderr.String(), startTime)
 			}
 			res.Error = runErr
 			res.finish(startTime)
@@ -342,8 +359,203 @@ func (e *SSHExecutor) Execute(ctx context.Context, target Target, taskName strin
 
 		res.Success = true
 		res.ExitCode = 0
+		res.finish(startTime)
 		return res, nil
 	}
+}
+
+func classifyExecutionExit(res *Result, srvName, taskName string, exitCode int, stderrStr string, startTime time.Time) (*Result, error) {
+	res.ExitCode = exitCode
+	if exitCode == remoteBashUnavailableExitCode && strings.Contains(stderrStr, remoteBashUnavailableMarker) {
+		bashErr := &BashUnavailableError{Target: srvName}
+		res.Error = bashErr
+		res.finish(startTime)
+		return res, bashErr
+	}
+	execError := &ExecutionError{
+		ExitCode: exitCode,
+		Server:   srvName,
+		Message:  fmt.Sprintf("script '%s' exited with code %d", taskName, exitCode),
+	}
+	res.Error = execError
+	res.finish(startTime)
+	return res, execError
+}
+
+func (e *SSHExecutor) executeViaControlMaster(ctx context.Context, srv server.Server, taskName, scriptContent string, outputWriter io.Writer, startTime time.Time) (bool, *Result, error) {
+	if !controlMasterEnabled() {
+		return false, nil, nil
+	}
+	if err := srv.RejectLegacy1PRefs(); err != nil {
+		res := &Result{ServerName: srv.Name, Template: taskName, StartTime: startTime, Error: err}
+		res.finish(startTime)
+		return true, res, err
+	}
+
+	sshPath, err := lookPathSSH()
+	if err != nil {
+		return false, nil, nil
+	}
+	sockPath, err := controlMasterSocketFor(srv.User, srv.Host, srv.Port)
+	if err != nil {
+		return false, nil, nil
+	}
+	if !isControlMasterActive(sshPath, srv.User, srv.Host, srv.Port) {
+		return false, nil, nil
+	}
+
+	execCmd, stdin := remoteShellCommand(scriptContent)
+	args := []string{
+		"-o", "BatchMode=yes",
+		"-o", "ControlMaster=no",
+		"-S", sockPath,
+	}
+	if srv.Port > 0 && srv.Port != 22 {
+		args = append(args, "-p", strconv.Itoa(srv.Port))
+	}
+	user := srv.User
+	if user == "" {
+		user = "root"
+	}
+	args = append(args, fmt.Sprintf("%s@%s", user, srv.Host), execCmd)
+
+	var remoteStderr bytes.Buffer
+	var stdout, stderr io.Writer
+	if outputWriter != nil {
+		safeOut := NewSyncWriter(outputWriter)
+		stdout = safeOut
+		stderr = io.MultiWriter(safeOut, &remoteStderr)
+	} else {
+		stdout = io.Discard
+		stderr = &remoteStderr
+	}
+
+	exitCode, runErr := runControlMasterCommand(ctx, sshPath, args, stdin, stdout, stderr)
+	if runErr == nil {
+		res := &Result{
+			ServerName: srv.Name,
+			Template:   taskName,
+			StartTime:  startTime,
+			Success:    true,
+			ExitCode:   0,
+		}
+		res.finish(startTime)
+		return true, res, nil
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		res := &Result{ServerName: srv.Name, Template: taskName, StartTime: startTime, Error: ctx.Err()}
+		res.finish(startTime)
+		return true, res, ctx.Err()
+	}
+
+	if exitCode == 255 && isStaleControlSocketError(remoteStderr.String()) {
+		_ = cleanupControlMaster(sshPath, srv.User, srv.Host, srv.Port)
+		return false, nil, nil
+	}
+
+	if exitCode > 0 {
+		res := &Result{ServerName: srv.Name, Template: taskName, StartTime: startTime}
+		classifiedRes, classifiedErr := classifyExecutionExit(res, srv.Name, taskName, exitCode, remoteStderr.String(), startTime)
+		return true, classifiedRes, classifiedErr
+	}
+
+	return false, nil, nil
+}
+
+// TriggerControlMasterAsync asynchronously establishes a background SSH ControlMaster
+// session for key-authenticated targets when multiplexing is enabled and no socket is active.
+func (e *SSHExecutor) TriggerControlMasterAsync(target Target) {
+	if e.DisableControlMaster || !controlMasterEnabled() || target.Server == nil {
+		return
+	}
+	srv := *target.Server
+	if err := srv.RejectLegacy1PRefs(); err != nil {
+		return
+	}
+	// Password-only targets cannot establish a silent non-interactive BatchMode master.
+	if srv.Password != "" && srv.KeyPath == "" {
+		return
+	}
+
+	jumpSrv := target.JumpServer
+	if jumpSrv == nil && srv.JumpHost != "" && e.ServerResolver != nil {
+		resolved, err := e.ServerResolver(srv.JumpHost)
+		if err != nil {
+			return
+		}
+		jumpSrv = resolved
+	}
+	if jumpSrv != nil {
+		if err := jumpSrv.RejectLegacy1PRefs(); err != nil {
+			return
+		}
+		if jumpSrv.Password != "" && jumpSrv.KeyPath == "" {
+			return
+		}
+	}
+
+	sshPath, err := lookPathSSH()
+	if err != nil {
+		return
+	}
+	if err := ensureControlMasterDir(); err != nil {
+		return
+	}
+	sockPath, err := controlMasterSocketFor(srv.User, srv.Host, srv.Port)
+	if err != nil {
+		return
+	}
+
+	if _, loaded := inFlightMasterDials.LoadOrStore(sockPath, struct{}{}); loaded {
+		return
+	}
+
+	args := server.BuildControlMasterConnectArgs(sockPath, srv, jumpSrv)
+	if err := startControlMasterAsync(sshPath, sockPath, args); err != nil {
+		inFlightMasterDials.Delete(sockPath)
+	}
+}
+
+func isStaleControlSocketError(stderrStr string) bool {
+	return strings.Contains(stderrStr, "Control socket") ||
+		strings.Contains(stderrStr, "Connection refused") ||
+		strings.Contains(stderrStr, "No such file")
+}
+
+func defaultRunControlMasterCommand(ctx context.Context, sshPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	cmd := exec.CommandContext(ctx, sshPath, args...)
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if err == nil {
+		return 0, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), err
+	}
+	return -1, err
+}
+
+func defaultStartControlMasterAsync(sshPath, sockPath string, args []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	cmd := exec.CommandContext(ctx, sshPath, args...)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = detachedSysProcAttr()
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return err
+	}
+	go func() {
+		defer cancel()
+		defer inFlightMasterDials.Delete(sockPath)
+		_ = cmd.Wait()
+	}()
+	return nil
 }
 
 func remoteShellCommand(scriptContent string) (string, io.Reader) {

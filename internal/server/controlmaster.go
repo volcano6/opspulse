@@ -8,8 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/volcano6/opspulse/internal/config"
 )
 
 // ControlMasterDirName is the ~/.ssh subdirectory holding the multiplexing
@@ -239,4 +242,47 @@ func IsControlMasterActive(sshPath, user, host string, port int) bool {
 
 	return true
 }
+
+// BuildControlMasterConnectArgs builds the ssh(1) arguments to establish a background
+// ControlMaster session in strictly non-interactive mode (BatchMode=yes, StrictHostKeyChecking=yes).
+// It runs 'true' so the foreground ssh process exits immediately after handshake while
+// ControlPersist keeps the multiplexing socket alive in the background.
+func BuildControlMasterConnectArgs(sockPath string, srv Server, jumpSrv *Server) []string {
+	args := []string{
+		"-o", "ControlMaster=auto",
+		"-o", "ControlPath=" + sockPath,
+		"-o", "ControlPersist=" + ControlPersist,
+		"-o", "ServerAliveInterval=" + ServerAliveInterval,
+		"-o", "ServerAliveCountMax=" + ServerAliveCountMax,
+		"-o", "TCPKeepAlive=yes",
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "ConnectTimeout=10",
+	}
+
+	if srv.IsLegacySSH() {
+		args = append(args,
+			"-o", "HostKeyAlgorithms=+ssh-rsa,ssh-dss",
+			"-o", "PubkeyAcceptedKeyTypes=+ssh-rsa",
+		)
+	}
+	if jumpSrv != nil {
+		args = append(args, "-o", "ProxyCommand="+BuildJumpProxyCommand(jumpSrv))
+	}
+	if srv.KeyPath != "" {
+		expanded := config.ExpandPath(srv.KeyPath)
+		args = append(args, "-o", "IdentitiesOnly=yes", "-i", expanded)
+	}
+	if srv.Port > 0 && srv.Port != 22 {
+		args = append(args, "-p", strconv.Itoa(srv.Port))
+	}
+
+	user := srv.User
+	if user == "" {
+		user = "root"
+	}
+	args = append(args, fmt.Sprintf("%s@%s", user, srv.Host), "true")
+	return args
+}
+
 

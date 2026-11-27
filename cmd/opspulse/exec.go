@@ -56,7 +56,10 @@ flag 必须写在服务器名之前：服务器名之后的一切都是远程命
 		}
 
 		store := server.NewDefaultStore()
-		exec := executor.NewSSHExecutor().WithServerResolver(store.Get).WithWarnWriter(os.Stderr)
+		exec := executor.NewSSHExecutor().
+			WithServerResolver(store.Get).
+			WithWarnWriter(os.Stderr).
+			WithDisableControlMaster(execNoControlMaster)
 
 		if execFilter != "" {
 			if len(args) < 1 {
@@ -132,7 +135,15 @@ func executeSingleServer(
 	}
 
 	target := executor.NewServerTarget(*srv)
-	res, err := exec.Execute(ctx, target, "exec", commandStr, stdout)
+	execToUse := *exec
+	if noControlMaster {
+		execToUse.DisableControlMaster = true
+	} else {
+		// tryControlMasterExec already checked for an active ControlMaster socket;
+		// skip repeating that check inside Execute while still allowing async warm-up.
+		execToUse.SkipControlMasterExec = true
+	}
+	res, err := execToUse.Execute(ctx, target, "exec", commandStr, stdout)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil

@@ -205,3 +205,42 @@ func TestIsControlMasterActive(t *testing.T) {
 	}
 }
 
+func TestBuildControlMasterConnectArgs(t *testing.T) {
+	home := setControlMasterHome(t)
+	srv := Server{
+		Name:    "vps-cm",
+		Host:    "203.0.113.10",
+		Port:    2222,
+		User:    "ubuntu",
+		KeyPath: "~/.ssh/id_ed25519",
+		Tags:    []string{"legacy-ssh"},
+	}
+	jump := &Server{
+		Name: "bastion",
+		Host: "198.51.100.1",
+		User: "ops",
+	}
+
+	args := BuildControlMasterConnectArgs("/tmp/cm.sock", srv, jump)
+	joined := strings.Join(args, " ")
+
+	for _, want := range []string{
+		"-o ControlMaster=auto",
+		"-o ControlPath=/tmp/cm.sock",
+		"-o ControlPersist=" + ControlPersist,
+		"-o BatchMode=yes",
+		"-o StrictHostKeyChecking=yes",
+		"-o HostKeyAlgorithms=+ssh-rsa,ssh-dss",
+		"-o ProxyCommand=ssh -W %h:%p",
+		"-o IdentitiesOnly=yes",
+		"-i " + filepath.Join(home, ".ssh", "id_ed25519"),
+		"-p 2222",
+		"ubuntu@203.0.113.10 true",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("BuildControlMasterConnectArgs() missing %q in %q", want, joined)
+		}
+	}
+}
+
+
