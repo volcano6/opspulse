@@ -76,4 +76,3 @@ func TryLock(targetPath string) (UnlockFunc, error) {
 		_ = f.Close()
 	}, nil
 }
-

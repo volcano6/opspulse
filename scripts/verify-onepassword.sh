@@ -455,7 +455,8 @@ echo
 echo "==> restore writes a password back into servers.yaml (--yes)"
 STUB_OP_EXISTING="$BLOB_TITLE" "$OPS" 1p restore vps-01 --yes > "$WORK_NATIVE/restore-pw.out" 2>&1
 check "the password came out of the backup document" 1 "$(grep -c 'from the 1Password backup document' "$WORK_NATIVE/restore-pw.out")"
-check "the plaintext password is restored" 1 "$(grep -c "password: $LOCAL_PW" "$YAML")"
+check "the password is restored encrypted on disk" 1 "$(grep -c 'password: enc:' "$YAML")"
+check "no plaintext password is exposed on disk" 0 "$(grep -c "$LOCAL_PW" "$YAML")"
 check "the restore warns what it wrote" 1 "$(grep -c 'Wrote 1 plaintext password' "$WORK_NATIVE/restore-pw.out")"
 check "the summary counts one restore" 1 "$(grep -c 'Restore finished: 1 restored, 0 skipped, 0 blocked, 0 failed' "$WORK_NATIVE/restore-pw.out")"
 
@@ -513,7 +514,8 @@ YAML
 rm -f "$KEY" "$KEY.pub"
 MIGRATE="$(STUB_OP_EXISTING=opspulse_web_key,opspulse_vps-01_password "$OPS" 1p restore --yes 2>&1)"
 check "the key was migrated to disk" 1 "$([ -f "$KEY" ] && echo 1 || echo 0)"
-check "the password was migrated to plaintext" 1 "$(grep -c "password: stub-vault-pw" "$YAML")"
+check "the password was migrated encrypted on disk" 1 "$(grep -c 'password: enc:' "$YAML")"
+check "no plaintext migrated password on disk" 0 "$(grep -c 'stub-vault-pw' "$YAML")"
 check "no op:// reference is stranded" 0 "$(grep -c 'op://' "$YAML")"
 check "the migration is called out" 1 "$(printf '%s' "$MIGRATE" | grep -c 'Migrated 2 server')"
 
@@ -582,7 +584,8 @@ check "the server list came back" 1 "$(grep -c 'name: vps1' "$HOME2/servers.yaml
 check "the second server came back too" 1 "$(grep -c 'name: vps2' "$HOME2/servers.yaml")"
 # --yes is what the gate above asked for, so this run both proves the gate is a
 # gate (the refusal above) and that it opens on request.
-check "the confirmed restore wrote the plaintext password" 1 "$(grep -c "password: restored-pw" "$HOME2/servers.yaml")"
+check "the confirmed restore wrote the encrypted password" 1 "$(grep -c 'password: enc:' "$HOME2/servers.yaml")"
+check "no plaintext restored password on disk" 0 "$(grep -c 'restored-pw' "$HOME2/servers.yaml")"
 check "the restore reports the list" 1 "$(grep -c 'Restored the server list' "$WORK_NATIVE/bootstrap.out")"
 check "the key followed onto disk" 1 "$([ -f "$WORK_POSIX/fakehome/.ssh/opspulse_vps1" ] && echo 1 || echo 0)"
 check "the key on disk is the backed-up copy" "$KEY_WANT" "$(key_fpr "$WORK_POSIX/fakehome/.ssh/opspulse_vps1")"

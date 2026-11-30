@@ -162,7 +162,7 @@ func TestControlMaster_ReusesActiveSocket(t *testing.T) {
 	const wantSock = "/tmp/opspulse-test-cm/ubuntu@10.0.0.1:2222"
 	controlMasterEnabled = func() bool { return true }
 	lookPathSSH = func() (string, error) { return "/usr/bin/ssh", nil }
-	controlMasterSocketFor = func(user, host string, port int) (string, error) {
+	controlMasterSocketFor = func(_, _ string, _ int) (string, error) {
 		return wantSock, nil
 	}
 	isControlMasterActive = func(sshPath, user, host string, port int) bool {
@@ -170,14 +170,14 @@ func TestControlMaster_ReusesActiveSocket(t *testing.T) {
 	}
 
 	asyncTriggered := false
-	startControlMasterAsync = func(sshPath, sockPath string, args []string) error {
+	startControlMasterAsync = func(_, _ string, _ []string) error {
 		asyncTriggered = true
 		return nil
 	}
 
 	var gotArgs []string
 	var gotStdin string
-	runControlMasterCommand = func(ctx context.Context, sshPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	runControlMasterCommand = func(_ context.Context, _ string, args []string, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 		gotArgs = append([]string(nil), args...)
 		b, _ := io.ReadAll(stdin)
 		gotStdin = string(b)
@@ -226,17 +226,17 @@ func TestControlMaster_FallbackAndTriggersAsyncWhenMissing(t *testing.T) {
 	controlMasterEnabled = func() bool { return true }
 	lookPathSSH = func() (string, error) { return "/usr/bin/ssh", nil }
 	ensureControlMasterDir = func() error { return nil }
-	controlMasterSocketFor = func(user, host string, port int) (string, error) {
+	controlMasterSocketFor = func(_, _ string, _ int) (string, error) {
 		return filepath.Join(home, "cm.sock"), nil
 	}
-	isControlMasterActive = func(sshPath, user, host string, port int) bool {
+	isControlMasterActive = func(_, _, _ string, _ int) bool {
 		return false
 	}
 
 	var mu sync.Mutex
 	var asyncCalls int
 	var asyncArgs []string
-	startControlMasterAsync = func(sshPath, sockPath string, args []string) error {
+	startControlMasterAsync = func(_, sockPath string, args []string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		asyncCalls++
@@ -284,25 +284,25 @@ func TestControlMaster_StaleSocketTriggersCleanupAndFallback(t *testing.T) {
 	controlMasterEnabled = func() bool { return true }
 	lookPathSSH = func() (string, error) { return "/usr/bin/ssh", nil }
 	ensureControlMasterDir = func() error { return nil }
-	controlMasterSocketFor = func(user, host string, port int) (string, error) {
+	controlMasterSocketFor = func(_, _ string, _ int) (string, error) {
 		return filepath.Join(home, "stale.sock"), nil
 	}
-	isControlMasterActive = func(sshPath, user, host string, port int) bool {
+	isControlMasterActive = func(_, _, _ string, _ int) bool {
 		return true
 	}
-	runControlMasterCommand = func(ctx context.Context, sshPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	runControlMasterCommand = func(_ context.Context, _ string, _ []string, _ io.Reader, _, stderr io.Writer) (int, error) {
 		_, _ = io.WriteString(stderr, "Control socket connect(/tmp/stale.sock): Connection refused\n")
 		return 255, errors.New("exit status 255")
 	}
 
 	cleaned := false
-	cleanupControlMaster = func(sshPath, user, host string, port int) error {
+	cleanupControlMaster = func(_, _, _ string, _ int) error {
 		cleaned = true
 		return nil
 	}
 
 	asyncTriggered := false
-	startControlMasterAsync = func(sshPath, sockPath string, args []string) error {
+	startControlMasterAsync = func(_, sockPath string, _ []string) error {
 		asyncTriggered = true
 		inFlightMasterDials.Delete(sockPath)
 		return nil
@@ -333,10 +333,10 @@ func TestControlMaster_PropagatesExitCodeAndBashUnavailable(t *testing.T) {
 
 	controlMasterEnabled = func() bool { return true }
 	lookPathSSH = func() (string, error) { return "/usr/bin/ssh", nil }
-	controlMasterSocketFor = func(user, host string, port int) (string, error) {
+	controlMasterSocketFor = func(_, _ string, _ int) (string, error) {
 		return "/tmp/cm.sock", nil
 	}
-	isControlMasterActive = func(sshPath, user, host string, port int) bool {
+	isControlMasterActive = func(_, _, _ string, _ int) bool {
 		return true
 	}
 
@@ -344,7 +344,7 @@ func TestControlMaster_PropagatesExitCodeAndBashUnavailable(t *testing.T) {
 	srv := server.Server{Name: "cm-err", Host: "10.0.0.9", Port: 22, User: "root"}
 
 	t.Run("non-zero remote exit code becomes ExecutionError", func(t *testing.T) {
-		runControlMasterCommand = func(ctx context.Context, sshPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+		runControlMasterCommand = func(_ context.Context, _ string, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
 			return 7, errors.New("exit status 7")
 		}
 		res, err := execInst.Execute(context.Background(), NewServerTarget(srv), "fail", "exit 7", io.Discard)
@@ -358,7 +358,7 @@ func TestControlMaster_PropagatesExitCodeAndBashUnavailable(t *testing.T) {
 	})
 
 	t.Run("missing bash marker becomes BashUnavailableError", func(t *testing.T) {
-		runControlMasterCommand = func(ctx context.Context, sshPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+		runControlMasterCommand = func(_ context.Context, _ string, _ []string, _ io.Reader, _, stderr io.Writer) (int, error) {
 			_, _ = io.WriteString(stderr, remoteBashUnavailableMarker+"\n")
 			return remoteBashUnavailableExitCode, errors.New("exit status 126")
 		}
@@ -376,12 +376,12 @@ func TestControlMaster_SkipsAsyncForPasswordOnlyAndRespectsDisable(t *testing.T)
 	controlMasterEnabled = func() bool { return true }
 	lookPathSSH = func() (string, error) { return "/usr/bin/ssh", nil }
 	ensureControlMasterDir = func() error { return nil }
-	controlMasterSocketFor = func(user, host string, port int) (string, error) {
+	controlMasterSocketFor = func(_, _ string, _ int) (string, error) {
 		return "/tmp/skip.sock", nil
 	}
 
 	asyncCalls := 0
-	startControlMasterAsync = func(sshPath, sockPath string, args []string) error {
+	startControlMasterAsync = func(_, sockPath string, _ []string) error {
 		asyncCalls++
 		inFlightMasterDials.Delete(sockPath)
 		return nil
@@ -412,12 +412,12 @@ func TestControlMaster_InFlightDeduplication(t *testing.T) {
 	controlMasterEnabled = func() bool { return true }
 	lookPathSSH = func() (string, error) { return "/usr/bin/ssh", nil }
 	ensureControlMasterDir = func() error { return nil }
-	controlMasterSocketFor = func(user, host string, port int) (string, error) {
+	controlMasterSocketFor = func(_, _ string, _ int) (string, error) {
 		return sock, nil
 	}
 
 	asyncCalls := 0
-	startControlMasterAsync = func(sshPath, sockPath string, args []string) error {
+	startControlMasterAsync = func(_, _ string, _ []string) error {
 		asyncCalls++
 		// Intentionally leave sock in inFlightMasterDials to simulate in-flight dial
 		return nil

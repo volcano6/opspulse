@@ -560,4 +560,3 @@ func TestBuildBackup_DecryptsEncryptedPasswords(t *testing.T) {
 		t.Errorf("servers.yaml leaks plaintext password:\n%s", diskStr)
 	}
 }
-

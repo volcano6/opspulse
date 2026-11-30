@@ -440,4 +440,3 @@ func TestTryControlMasterExecDisabledOrMissing(t *testing.T) {
 		t.Errorf("tryControlMasterExec returned unexpected error: %v", errNorm)
 	}
 }
-

@@ -105,4 +105,3 @@ func (e *HostKeyMismatchError) Error() string {
 func (e *HostKeyMismatchError) Unwrap() error {
 	return ErrHostKeyMismatch
 }
-

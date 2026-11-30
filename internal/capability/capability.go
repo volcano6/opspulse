@@ -56,8 +56,8 @@ type Check struct {
 	// StatusPartial / StatusMissing on a directory). They are recorded
 	// separately from Status because apply has to tell "directory already
 	// exists" (a target conflict) apart from "directory is writable".
-	Exists   bool   `json:"exists,omitempty" yaml:"exists,omitempty"`
-	Writable bool   `json:"writable,omitempty" yaml:"writable,omitempty"`
+	Exists   bool `json:"exists,omitempty" yaml:"exists,omitempty"`
+	Writable bool `json:"writable,omitempty" yaml:"writable,omitempty"`
 	// MountPoint and AvailableKB record the underlying filesystem target
 	// for path checks when available.
 	MountPoint  string `json:"mount_point,omitempty" yaml:"mount_point,omitempty"`

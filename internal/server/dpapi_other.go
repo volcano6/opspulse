@@ -17,7 +17,7 @@ import (
 func getMachineKey() []byte {
 	idBytes, err := os.ReadFile("/etc/machine-id")
 	if err != nil || len(strings.TrimSpace(string(idBytes))) == 0 {
-		idBytes, err = os.ReadFile("/var/lib/dbus/machine-id")
+		idBytes, _ = os.ReadFile("/var/lib/dbus/machine-id")
 	}
 	raw := strings.TrimSpace(string(idBytes))
 	if raw == "" {

@@ -23,7 +23,7 @@ LOCAL_BIN   := $(HOME)/.local/bin
 
 # 工具 pin（唯一事实源）。升级时只改这里，CI 与本地同时生效。
 GOLANGCI_LINT_VERSION ?= v1.64.5
-GOVULNCHECK_VERSION   ?= v1.1.4
+GOVULNCHECK_VERSION   ?= v1.10.0
 GOLANGCI_LINT         := go run github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 GOVULNCHECK           := go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
@@ -75,7 +75,7 @@ install: build
 # 已跟踪的 Go 文件必须 gofmt-clean（golangci-lint 的 gofmt linter 是第二道，但它的
 # 报错只到文件级，这里给出可直接 `gofmt -w` 的清单）。
 fmt-check:
-	@unformatted="$$(gofmt -l $$(go list -f '{{.Dir}}' ./...))"; \
+	@unformatted="$$(gofmt -l $$(go list -f '{{.Dir}}' ./...))" || exit 1; \
 	if [ -n "$$unformatted" ]; then \
 		echo "fmt-check: 以下文件未通过 gofmt（gofmt -w <file> 修复）：" >&2; \
 		echo "$$unformatted" >&2; \
@@ -98,6 +98,7 @@ vet-cross:
 # 全量单元测试（-race），同时产出覆盖率 profile 供 cover 目标复用（因此 `make ci`
 # 只需要跑一遍测试）。
 test:
+	@rm -f $(COVER_FILE)
 	go test -race -coverprofile=$(COVER_FILE) ./...
 
 # 覆盖率阈值门禁：复用 test 产出的 profile（单独调用时会先跑 test）。

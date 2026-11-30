@@ -284,5 +284,3 @@ func BuildControlMasterConnectArgs(sockPath string, srv Server, jumpSrv *Server)
 	args = append(args, fmt.Sprintf("%s@%s", user, srv.Host), "true")
 	return args
 }
-
-

@@ -85,8 +85,8 @@ func buildClientConfig(srv server.Server, timeout time.Duration, warnWriter io.W
 		}
 		if !stdinIsTerminal() && !srv.AllowAI {
 			return nil, &AuthError{
-				User: srv.User,
-				Host: srv.Host,
+				User:   srv.User,
+				Host:   srv.Host,
 				Reason: fmt.Errorf("server %q requires password authentication which is blocked in headless/AI sessions (set allow_ai: true in servers.yaml to permit)", srv.Name),
 			}
 		}

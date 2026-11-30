@@ -21,8 +21,9 @@ func TestRedact_PrivateKey(t *testing.T) {
 			name: "OpenSSH private key block",
 			input: `Error occurred:
 -----BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn
-NhAAAAAwEAAQAAAYEAu+5h1234567890abcdefghijklmnopqrstuvwxyz
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE
+bm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcnNh
+AAAAAwEAAQAAAYEAu+5h1234567890abcdef
 -----END OPENSSH PRIVATE KEY-----
 Connection refused.`,
 			contains: "[REDACTED PRIVATE KEY]",
@@ -187,7 +188,7 @@ func TestRedact_UnregisterAndClear(t *testing.T) {
 	}
 }
 
-func TestRedact_Concurrency(t *testing.T) {
+func TestRedact_Concurrency(_ *testing.T) {
 	ClearSecrets()
 	defer ClearSecrets()
 

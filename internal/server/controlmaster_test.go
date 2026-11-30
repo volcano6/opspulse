@@ -242,5 +242,3 @@ func TestBuildControlMasterConnectArgs(t *testing.T) {
 		}
 	}
 }
-
-

@@ -817,4 +817,3 @@ func TestStore_TransparentPasswordEncryption(t *testing.T) {
 		t.Errorf("got decrypted password %q, want 'AnotherPlainPassword456!'", got2.Password)
 	}
 }
-

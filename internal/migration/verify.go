@@ -648,7 +648,7 @@ func VerifyTargetDiskHeadroom(plan *Plan, report *capability.Report, reqs *Targe
 	}
 
 	// 3. Docker root mount point
-	var dockerMount *targetMountUsage = defaultMount
+	dockerMount := defaultMount
 	if report.DockerDisk.MountPoint != "" && report.DockerDisk.AvailableGB > 0 {
 		dockerAvailBytes := int64(report.DockerDisk.AvailableGB * 1024 * 1024 * 1024)
 		dockerMount = getOrCreateMount(report.DockerDisk.MountPoint, dockerAvailBytes)
@@ -657,7 +657,7 @@ func VerifyTargetDiskHeadroom(plan *Plan, report *capability.Report, reqs *Targe
 	}
 
 	// Find project mount point
-	var projectMount *targetMountUsage = defaultMount
+	projectMount := defaultMount
 	if plan != nil && len(plan.Services) > 0 {
 		svc := plan.Services[0]
 		targetDir := svc.Config.ComposeWorkingDir

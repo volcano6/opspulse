@@ -23,10 +23,10 @@ import (
 )
 
 var (
-	execTimeout        time.Duration
-	execFilter         string
-	execParallel       string
-	execIncludeSkipped bool
+	execTimeout         time.Duration
+	execFilter          string
+	execParallel        string
+	execIncludeSkipped  bool
 	execNoControlMaster bool
 )
 

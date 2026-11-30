@@ -114,4 +114,3 @@ func TestTryLock_Conflict(t *testing.T) {
 		t.Fatalf("second TryLock() error = %v, want ErrAlreadyLocked", err)
 	}
 }
-

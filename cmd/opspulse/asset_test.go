@@ -122,4 +122,3 @@ func TestConfirmAssetRemoval(t *testing.T) {
 		t.Errorf("unreferenced asset in non-interactive mode should not be blocked: %v", err)
 	}
 }
-

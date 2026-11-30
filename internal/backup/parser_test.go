@@ -136,11 +136,11 @@ func TestParseBytes(t *testing.T) {
 
 func TestParseRestoreSummary(t *testing.T) {
 	tests := []struct {
-		name       string
-		output     string
-		wantFiles  int64
-		wantBytes  int64
-		wantNil    bool
+		name      string
+		output    string
+		wantFiles int64
+		wantBytes int64
+		wantNil   bool
 	}{
 		{
 			name: "standard restic summary",
@@ -160,14 +160,14 @@ done`,
 			wantBytes: 10485760,
 		},
 		{
-			name: "summary with comma formatted numbers",
-			output: `Summary: Restored 1,024 files/dirs (1.50 GiB) in 0:05`,
+			name:      "summary with comma formatted numbers",
+			output:    `Summary: Restored 1,024 files/dirs (1.50 GiB) in 0:05`,
 			wantFiles: 1024,
 			wantBytes: 1610612736,
 		},
 		{
-			name: "zero restored",
-			output: `Summary: Restored 0 files/dirs (0 B) in 0:00`,
+			name:      "zero restored",
+			output:    `Summary: Restored 0 files/dirs (0 B) in 0:00`,
 			wantFiles: 0,
 			wantBytes: 0,
 		},

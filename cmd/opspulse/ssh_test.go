@@ -1248,4 +1248,3 @@ func TestSSH_SmartRouting(t *testing.T) {
 		}
 	})
 }
-
